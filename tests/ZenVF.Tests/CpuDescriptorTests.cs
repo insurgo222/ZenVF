@@ -44,12 +44,23 @@ public class CpuDescriptorTests
     [Theory]
     [InlineData(0x19, 0x21)] // Zen 3 Vermeer shares family 19h
     [InlineData(0x19, 0x50)] // Zen 3 Cezanne
+    [InlineData(0x1A, 0x08)] // Shimada Peak: unverified RSMU / >64T topology
     [InlineData(0x1A, 0x70)] // Strix Halo: not verified
     [InlineData(0x17, 0x71)] // Zen 2
     public void UnknownModelsAreNotZen4Or5(byte family, byte model)
     {
         var mapped = CpuDescriptor.MapArchitecture(family, model);
 
+        Assert.False(mapped.Zen4);
+        Assert.False(mapped.Zen5);
+    }
+
+    [Fact]
+    public void ShimadaPeakIsRecognizedByNameButNotEnabledForSmuWrites()
+    {
+        var mapped = CpuDescriptor.MapArchitecture(0x1A, 0x08);
+
+        Assert.Equal("Shimada Peak", mapped.Codename);
         Assert.False(mapped.Zen4);
         Assert.False(mapped.Zen5);
     }

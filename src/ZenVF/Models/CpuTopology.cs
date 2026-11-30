@@ -103,43 +103,25 @@ public sealed class CpuTopology
 
         try
         {
-            uint length = 0;
-            NativeMethods.GetLogicalProcessorInformation(IntPtr.Zero, ref length);
-            if (length > 0)
+            foreach (NativeMethods.SystemLogicalProcessorInformation record in NativeMethods.ReadLogicalProcessorInformation())
             {
-                IntPtr buffer = Marshal.AllocHGlobal((int)length);
-                try
+                ulong mask = record.ProcessorMask.ToUInt64();
+                if (mask == 0)
                 {
-                    if (NativeMethods.GetLogicalProcessorInformation(buffer, ref length))
-                    {
-                        int recordSize = IntPtr.Size == 8 ? 32 : 24;
-                        int offset = 0;
-                        while (offset + recordSize <= length)
-                        {
-                            ulong mask = (ulong)Marshal.ReadIntPtr(buffer, offset).ToInt64();
-                            int relationship = Marshal.ReadInt32(buffer, offset + IntPtr.Size);
-                            if (relationship == 0 && mask != 0) // RelationProcessorCore
-                            {
-                                coreMasks.Add(mask);
-                            }
-                            else if (relationship == 2 && mask != 0) // RelationCache
-                            {
-                                // CACHE_DESCRIPTOR starts right after the
-                                // ULONG_PTR mask and the relationship enum.
-                                int cacheOffset = offset + IntPtr.Size + sizeof(int);
-                                int level = Marshal.ReadByte(buffer, cacheOffset);
-                                int size = Marshal.ReadInt32(buffer, cacheOffset + 4);
-                                int type = Marshal.ReadInt32(buffer, cacheOffset + 8);
-                                caches.Add((mask, level, type, size));
-                            }
-
-                            offset += recordSize;
-                        }
-                    }
+                    continue;
                 }
-                finally
+
+                if (record.Relationship == 0) // RelationProcessorCore
                 {
-                    Marshal.FreeHGlobal(buffer);
+                    coreMasks.Add(mask);
+                }
+                else if (record.Relationship == 2) // RelationCache
+                {
+                    caches.Add((
+                        mask,
+                        record.Union.Cache.Level,
+                        record.Union.Cache.Type,
+                        unchecked((int)record.Union.Cache.Size)));
                 }
             }
         }
@@ -148,8 +130,27 @@ public sealed class CpuTopology
             // Fall through to a topology derived from the core count.
         }
 
+        return BuildFromLogicalInfo(cpu, coreMasks, caches);
+    }
+
+    internal static ulong BuildAllProcessorMask(int processorCount)
+    {
+        int count = Math.Clamp(processorCount, 1, 64);
+        return count == 64 ? ulong.MaxValue : (1UL << count) - 1;
+    }
+
+    internal static CpuTopology BuildFromLogicalInfo(
+        CpuDescriptor cpu,
+        IReadOnlyList<ulong> rawCoreMasks,
+        IReadOnlyList<(ulong Mask, int Level, int Type, int Size)> caches)
+    {
+        List<ulong> coreMasks = rawCoreMasks
+            .Where(mask => mask != 0)
+            .Distinct()
+            .ToList();
+
         List<(ulong Mask, int Size)> l3Groups = caches
-            .Where(c => c.Level == 3 && c.Type == 0)
+            .Where(c => c.Level == 3 && c.Type == 0 && c.Mask != 0)
             .GroupBy(c => c.Mask)
             .Select(g => (g.Key, g.Max(x => x.Size)))
             .OrderBy(x => LowestBit(x.Key))
@@ -157,7 +158,7 @@ public sealed class CpuTopology
 
         if (coreMasks.Count == 0)
         {
-            coreMasks.Add((1UL << Math.Min(Environment.ProcessorCount, 64)) - 1);
+            coreMasks.Add(BuildAllProcessorMask(Environment.ProcessorCount));
         }
 
         coreMasks.Sort((a, b) => LowestBit(a).CompareTo(LowestBit(b)));
@@ -167,6 +168,13 @@ public sealed class CpuTopology
         {
             l3Groups = BuildFallbackGroups(coreMasks, expectedCcds);
         }
+
+        bool isX3dSku = cpu.Name.Contains("X3D", StringComparison.OrdinalIgnoreCase);
+        int maxSize = l3Groups.Count > 0 ? l3Groups.Max(x => x.Size) : 0;
+        bool uniqueMax = maxSize > 0 && l3Groups.Count(x => x.Size == maxSize) == 1;
+        // Dual-96MB X3D SKUs (e.g. 9950X3D2) have >32 MB L3 on every CCD;
+        // avoid triggering on fallback groups where every Size is 0.
+        bool allLarge3D = maxSize > 32 * 1024 * 1024 && l3Groups.All(x => x.Size == maxSize);
 
         List<CcdInfo> ccds = new();
         for (int i = 0; i < l3Groups.Count; i++)
@@ -189,16 +197,8 @@ public sealed class CpuTopology
                 coreCpus = SplitLogicalProcessors(logical, physical);
             }
 
-            // The largest L3 slice on a dual-CCD X3D part is the 3D V-Cache CCD.
-            // Some X3D parts (e.g. 9950X3D) carry the same large slice on both CCDs.
-            // Single-CCD X3D parts (9800X3D, 7800X3D) also need the badge.
-            int maxSize = l3Groups.Max(x => x.Size);
-            bool uniqueMax = l3Groups.Count(x => x.Size == maxSize) == 1;
-            bool bothMax = l3Groups.Count > 1 && l3Groups.All(x => x.Size == maxSize) &&
-                           cpu.Name.Contains("X3D", StringComparison.OrdinalIgnoreCase);
-            bool singleCcd3D = l3Groups.Count == 1 &&
-                               cpu.Name.Contains("X3D", StringComparison.OrdinalIgnoreCase);
-            bool is3D = singleCcd3D || (l3Groups.Count > 1 && l3Groups[i].Size >= maxSize && (uniqueMax || bothMax));
+            bool is3D = isX3dSku && (l3Groups.Count == 1
+                || (l3Groups[i].Size == maxSize && (uniqueMax || allLarge3D)));
 
             ccds.Add(new CcdInfo
             {

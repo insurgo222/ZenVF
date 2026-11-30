@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using ZenVF.Models;
 
@@ -35,10 +37,12 @@ public sealed class SmuController : IDisposable
     private readonly FMaxRestoreTracker _restore = new();
 
     // Returned by SendRsmu when the Global\Access_PCI mutex could not be
-    // taken (HRESULT_FROM_WIN32(ERROR_TIMEOUT)); distinct from access denied.
+    // taken (HRESULT_FROM_WIN32(ERROR_TIMEOUT)); distinct from access denied /
+    // unavailable lock.
     private const int PciLockTimeoutHResult = unchecked((int)0x800705B4);
+    private const int PciLockUnavailableHResult = unchecked((int)0x80070005);
+    private const int DisposedHResult = unchecked((int)0x80070006);
     private const int InitAttempts = 3;
-    private int _lastRsmuHr;
     private FmaxCommands? _commands;
     private bool _initialized;
     private bool _disposed;
@@ -54,7 +58,7 @@ public sealed class SmuController : IDisposable
         _cpu = cpu;
     }
 
-    public bool IsAvailable => _commands is not null && _pawnIo.IsLoaded;
+    public bool IsAvailable => !_disposed && _commands is not null && _pawnIo.IsLoaded;
     public string? InitializationError { get; private set; }
     public string PlatformName => _commands?.Name ?? "未连接";
     public uint SmuVersion { get; private set; }
@@ -106,8 +110,6 @@ public sealed class SmuController : IDisposable
                 stream.CopyTo(memory);
                 _pawnIo.LoadEmbeddedModule(memory.ToArray());
 
-                SmuVersion = ReadUInt("ioctl_get_smu_version");
-
                 // Only the command set that belongs to this platform is used.
                 // Probing the other set would send command ids whose meaning
                 // on this SMU is unknown.
@@ -118,13 +120,19 @@ public sealed class SmuController : IDisposable
                 // retry, one busy moment at startup left the SMU unusable for
                 // the whole session and was reported as a BIOS lock.
                 uint lastValue = 0;
+                int lastHr = 0;
                 for (int attempt = 1;
-                     attempt <= InitAttempts && (_commands is null || _pmTableVersion == 0);
+                     attempt <= InitAttempts && (_commands is null || _pmTableVersion == 0 || SmuVersion == 0);
                      attempt++)
                 {
                     if (attempt > 1)
                     {
                         Thread.Sleep(1000);
+                    }
+
+                    if (SmuVersion == 0)
+                    {
+                        SmuVersion = ReadUIntWithPciLock("ioctl_get_smu_version");
                     }
 
                     if (_pmTableVersion == 0)
@@ -134,7 +142,7 @@ public sealed class SmuController : IDisposable
 
                     if (_commands is null)
                     {
-                        if (TryReadFMax(candidate, out uint value) && value is >= 400 and <= 8000)
+                        if (TryReadFMax(candidate, out uint value, out lastHr) && value is >= 400 and <= 8000)
                         {
                             _commands = candidate;
                             LastKnownFMaxCeiling = value;
@@ -148,11 +156,17 @@ public sealed class SmuController : IDisposable
 
                 if (_commands is null)
                 {
-                    InitializationError = _lastRsmuHr == PciLockTimeoutHResult
-                        ? $"PCI 总线锁一直被其他硬件监控程序占用（例如 HWiNFO 正在启动或退出、MSI Center 等），共尝试 {InitAttempts} 次仍未拿到。请稍候或关闭这些程序，再点 SMU 状态行右侧的“重新连接”，无需重启 ZenVF。"
-                        : _lastRsmuHr != 0
-                            ? $"RSMU（{candidate.Name}）读取 FMax 的命令失败（HRESULT 0x{_lastRsmuHr:X8}）。"
-                            : $"RSMU（{candidate.Name}）返回的 FMax 无效（{lastValue}）。BIOS 可能锁定了 PBO，或该平台的命令不兼容。";
+                    InitializationError = lastHr switch
+                    {
+                        PciLockUnavailableHResult =>
+                            "无法打开或创建 PCI 总线互斥锁（Global\\Access_PCI）。为避免与其他硬件监控程序并发冲突，已拒绝访问 SMU。",
+                        PciLockTimeoutHResult =>
+                            $"PCI 总线锁一直被其他硬件监控程序占用（例如 HWiNFO 正在启动或退出、MSI Center 等），共尝试 {InitAttempts} 次仍未拿到。请稍候或关闭这些程序，再点 SMU 状态行右侧的“重新连接”，无需重启 ZenVF。",
+                        not 0 =>
+                            $"RSMU（{candidate.Name}）读取 FMax 的命令失败（HRESULT 0x{lastHr:X8}）。",
+                        _ =>
+                            $"RSMU（{candidate.Name}）返回的 FMax 无效（{lastValue}）。BIOS 可能锁定了 PBO，或该平台的命令不兼容。"
+                    };
                     error = InitializationError;
                     return false;
                 }
@@ -219,7 +233,7 @@ public sealed class SmuController : IDisposable
         lock (_writeSync)
         {
             FmaxCommands? commands = _commands;
-            if (commands is null)
+            if (_disposed || commands is null)
             {
                 return new SmuWriteResult(false, 0, "SMU 未连接。");
             }
@@ -244,28 +258,68 @@ public sealed class SmuController : IDisposable
     /// Writes <see cref="RestoreTarget"/> back if ZenVF changed FMax. Returns
     /// success without touching the SMU when there is nothing to restore, so
     /// external FMax changes made by other tools are never overwritten.
+    /// Retries on transient PCI lock contention or SMU read-back mismatch.
     /// </summary>
-    public SmuWriteResult RestoreFMax()
+    public SmuWriteResult RestoreFMax() => RestoreFMax(maxAttempts: 3, retryDelayMs: 500);
+
+    public SmuWriteResult RestoreFMax(int maxAttempts, int retryDelayMs)
     {
         lock (_writeSync)
         {
+            if (_disposed || _commands is null)
+            {
+                return new SmuWriteResult(false, 0, "SMU 未连接。");
+            }
+
             if (_restore.Target is not uint target)
             {
                 return new SmuWriteResult(true, LastKnownFMaxCeiling ?? 0, "FMax 未被修改，无需恢复。");
             }
 
-            SmuWriteResult result = SetFMaxCeiling(target);
-            if (result.Success && _restore.HasPendingRestore)
+            return ExecuteRestoreWithRetry(
+                maxAttempts,
+                retryDelayMs,
+                target,
+                () => SetFMaxCeiling(target),
+                () => !_restore.HasPendingRestore);
+        }
+    }
+
+    internal static SmuWriteResult ExecuteRestoreWithRetry(
+        int maxAttempts,
+        int retryDelayMs,
+        uint target,
+        Func<SmuWriteResult> attemptWrite,
+        Func<bool> isRestored,
+        Action<int>? sleep = null)
+    {
+        int attempts = Math.Max(1, maxAttempts);
+        Action<int> sleepAction = sleep ?? Thread.Sleep;
+        SmuWriteResult lastResult = new(false, 0, "未执行恢复。");
+
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            if (attempt > 1 && retryDelayMs > 0)
             {
-                return result with
+                sleepAction(retryDelayMs);
+            }
+
+            SmuWriteResult result = attemptWrite();
+            if (result.Success && isRestored())
+            {
+                return result;
+            }
+
+            lastResult = result.Success
+                ? result with
                 {
                     Success = false,
                     Message = $"已写入原始 FMax 上限 {target} MHz，但回读 {result.ReadBackFMax} MHz 不一致或回读失败。"
-                };
-            }
-
-            return result;
+                }
+                : result;
         }
+
+        return lastResult;
     }
 
     private SmuWriteResult WriteFMaxCore(FmaxCommands commands, uint ceilingFMax)
@@ -406,24 +460,38 @@ public sealed class SmuController : IDisposable
 
     public void Dispose()
     {
-        lock (_sync)
+        // Lock ordering: _writeSync -> _pmTableSync -> _sync.
+        // Public operations only ever acquire a single one of these locks, so
+        // disposing in this fixed order cannot deadlock and ensures no write,
+        // restore, or PM-table read is still using _pawnIo when it closes.
+        lock (_writeSync)
         {
-            if (_disposed)
+            lock (_pmTableSync)
             {
-                return;
-            }
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
 
-            _disposed = true;
-            _pawnIo.Dispose();
+                    _disposed = true;
+                    _commands = null;
+                    _pawnIo.Dispose();
+                }
+            }
         }
     }
 
-    private bool TryReadFMax(FmaxCommands commands, out uint value)
+    private bool TryReadFMax(FmaxCommands commands, out uint value) =>
+        TryReadFMax(commands, out value, out _);
+
+    private bool TryReadFMax(FmaxCommands commands, out uint value, out int lastHr)
     {
         value = 0;
         uint[] args = new uint[6];
-        int hr = SendRsmu(commands.Get, ref args);
-        if (hr != 0)
+        lastHr = SendRsmu(commands.Get, ref args);
+        if (lastHr != 0)
         {
             return false;
         }
@@ -442,8 +510,8 @@ public sealed class SmuController : IDisposable
         // Some APU firmware expects selector 3 in arg0 for GetBoostLimit.
         args = new uint[6];
         args[0] = 3;
-        hr = SendRsmu(commands.Get, ref args);
-        if (hr != 0)
+        lastHr = SendRsmu(commands.Get, ref args);
+        if (lastHr != 0)
         {
             return false;
         }
@@ -540,6 +608,11 @@ public sealed class SmuController : IDisposable
 
         lock (_pmTableSync)
         {
+            if (_disposed || !_pawnIo.IsLoaded)
+            {
+                return false;
+            }
+
             try
             {
                 using PciBusLock pciLock = new();
@@ -548,7 +621,12 @@ public sealed class SmuController : IDisposable
                     return false;
                 }
 
-                _pawnIo.Execute("ioctl_update_pm_table", Array.Empty<long>(), 0);
+                int updateHr = _pawnIo.ExecuteHr("ioctl_update_pm_table", Array.Empty<long>(), 0, Array.Empty<long>(), 0, out _);
+                if (updateHr != 0)
+                {
+                    return false;
+                }
+
                 int longCount = (tableSize + 7) / 8;
                 long[] raw = _pawnIo.Execute("ioctl_read_pm_table", Array.Empty<long>(), longCount);
                 int bytesRead = raw.Length * sizeof(long);
@@ -674,11 +752,15 @@ public sealed class SmuController : IDisposable
 
     private int SendRsmu(uint command, ref uint[] args)
     {
+        if (_disposed)
+        {
+            return DisposedHResult;
+        }
+
         using PciBusLock pciLock = new();
         if (!pciLock.Acquired)
         {
-            _lastRsmuHr = PciLockTimeoutHResult;
-            return PciLockTimeoutHResult;
+            return pciLock.Unavailable ? PciLockUnavailableHResult : PciLockTimeoutHResult;
         }
 
         long[] input = new long[7];
@@ -690,7 +772,6 @@ public sealed class SmuController : IDisposable
 
         long[] output = new long[6];
         int hr = _pawnIo.ExecuteHr("ioctl_send_smu_command", input, 7, output, 6, out uint returned);
-        _lastRsmuHr = hr;
         if (hr == 0 && returned > 0)
         {
             for (int i = 0; i < Math.Min(6, (int)returned); i++)
@@ -702,8 +783,19 @@ public sealed class SmuController : IDisposable
         return hr;
     }
 
-    private uint ReadUInt(string function)
+    private uint ReadUIntWithPciLock(string function)
     {
+        if (_disposed)
+        {
+            return 0;
+        }
+
+        using PciBusLock pciLock = new();
+        if (!pciLock.Acquired)
+        {
+            return 0;
+        }
+
         long[] result = _pawnIo.Execute(function, Array.Empty<long>(), 1);
         return result.Length > 0 ? (uint)result[0] : 0;
     }
@@ -733,20 +825,24 @@ public readonly record struct SmuWriteResult(bool Success, uint ReadBackFMax, st
 
 internal sealed class PciBusLock : IDisposable
 {
-    private static readonly Mutex? PciMutex = CreateMutex();
+    private static readonly object MutexInitLock = new();
+    private static Mutex? _pciMutex;
+    private readonly Mutex? _mutex;
     private readonly bool _acquired;
 
     public PciBusLock(int timeoutMs = 4000)
     {
-        if (PciMutex is null)
+        _mutex = GetOrCreateMutex();
+        if (_mutex is null)
         {
-            _acquired = true;
+            _acquired = false;
+            Unavailable = true;
             return;
         }
 
         try
         {
-            _acquired = PciMutex.WaitOne(timeoutMs, false);
+            _acquired = _mutex.WaitOne(timeoutMs, false);
             if (!_acquired && Debugger.IsAttached)
             {
                 Debug.WriteLine("PCI bus mutex timeout");
@@ -763,21 +859,46 @@ internal sealed class PciBusLock : IDisposable
     }
 
     public bool Acquired => _acquired;
+    public bool Unavailable { get; }
 
     public void Dispose()
     {
-        if (!_acquired || PciMutex is null)
+        if (!_acquired || _mutex is null)
         {
             return;
         }
 
         try
         {
-            PciMutex.ReleaseMutex();
+            _mutex.ReleaseMutex();
         }
         catch (ApplicationException)
         {
             // Not owned by this thread; ignore.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore shutdown races.
+        }
+    }
+
+    private static Mutex? GetOrCreateMutex()
+    {
+        Mutex? existing = Volatile.Read(ref _pciMutex);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        lock (MutexInitLock)
+        {
+            if (_pciMutex is not null)
+            {
+                return _pciMutex;
+            }
+
+            _pciMutex = CreateMutex();
+            return _pciMutex;
         }
     }
 
@@ -786,18 +907,28 @@ internal sealed class PciBusLock : IDisposable
         const string name = @"Global\Access_PCI";
         try
         {
-            return Mutex.OpenExisting(name);
+            if (MutexAcl.TryOpenExisting(name, MutexRights.Synchronize | MutexRights.Modify, out Mutex? existing))
+            {
+                return existing;
+            }
         }
         catch
         {
-            try
-            {
-                return new Mutex(false, name);
-            }
-            catch
-            {
-                return null;
-            }
+            // Try creating the named mutex with a shared ACL below.
+        }
+
+        try
+        {
+            MutexSecurity security = new();
+            security.AddAccessRule(new MutexAccessRule(
+                new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                MutexRights.FullControl,
+                AccessControlType.Allow));
+            return MutexAcl.Create(initiallyOwned: false, name: name, createdNew: out _, mutexSecurity: security);
+        }
+        catch
+        {
+            return null;
         }
     }
 }

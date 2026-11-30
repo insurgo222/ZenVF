@@ -40,6 +40,65 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(CanShowCoreVoltages));
     }
 
+    private void RefineEclkFromSweep(SweepRunResult run)
+    {
+        List<double> sweepSamples = run.BusSpeedSamples.Count > 0
+            ? run.BusSpeedSamples
+            : run.CoreVoltages.Select(f => f.BusSpeedMHz).Where(SensorValueSanity.IsPlausibleClock).ToList();
+
+        if (sweepSamples.Count < 5)
+        {
+            ApplySessionEclk(run);
+            return;
+        }
+
+        EclkDetector.Estimate refined = EclkDetector.DetectBusSpeed(sweepSamples);
+        double? previousRatio = _startupEclkRatio;
+
+        if (refined.Detected)
+        {
+            run.EclkRatio = refined.Ratio;
+            run.EclkSampleCount = refined.SampleCount;
+            _startupEclkRatio = refined.Ratio;
+            _startupEclkSamples = refined.SampleCount;
+            _startupEclkBusMHz = refined.RawBclkMHz;
+            _startupEclkSpreadMHz = refined.SpreadMHz;
+            _startupEclkInliers = refined.InlierCount;
+
+            if (previousRatio is null || Math.Abs(previousRatio.Value - refined.Ratio) >= 0.00005)
+            {
+                string prevText = previousRatio is double prev ? $"{prev * 100:0.00} MHz" : "未检测";
+                Log(LogLevel.Success,
+                    $"eCLK 扫描复核修正：{prevText} → {refined.BclkMHz:0.00} MHz（核心均值 {refined.RawBclkMHz:0.000} MHz，IQR {refined.SpreadMHz:0.000} MHz，保留 {refined.InlierCount}/{refined.SampleCount} 样本）。");
+            }
+            else
+            {
+                Log(LogLevel.Info,
+                    $"eCLK 扫描复核确认：{refined.BclkMHz:0.00} MHz（核心均值 {refined.RawBclkMHz:0.000} MHz，IQR {refined.SpreadMHz:0.000} MHz，保留 {refined.InlierCount}/{refined.SampleCount} 样本）。");
+            }
+        }
+        else if (refined.SpreadMHz <= EclkDetector.MaxSpreadMHz)
+        {
+            run.EclkRatio = null;
+            run.EclkSampleCount = null;
+            _startupEclkRatio = null;
+            _startupEclkSamples = 0;
+            _startupEclkBusMHz = refined.RawBclkMHz;
+            _startupEclkSpreadMHz = refined.SpreadMHz;
+            _startupEclkInliers = refined.InlierCount;
+
+            if (previousRatio is double prev)
+            {
+                Log(LogLevel.Info,
+                    $"eCLK 扫描复核修正：启动初值 {prev * 100:0.00} MHz 更正为未检测到 eCLK（整场核心均值 {refined.RawBclkMHz:0.000} MHz，IQR {refined.SpreadMHz:0.000} MHz，保留 {refined.InlierCount}/{refined.SampleCount} 样本）。");
+            }
+        }
+        else
+        {
+            ApplySessionEclk(run);
+        }
+    }
+
     private void ApplySessionEclk(SweepRunResult result)
     {
         if (result.EclkRatio is null && _startupEclkRatio is double ratio)
@@ -53,27 +112,27 @@ public sealed partial class MainViewModel
     {
         double? ratio = result?.EclkRatio ?? _startupEclkRatio;
         int sampleCount = result?.EclkSampleCount ?? _startupEclkSamples;
-        if (ratio is double detectedRatio && detectedRatio > 1.0)
+        if (ratio is double detectedRatio && Math.Abs(detectedRatio - 1.0) >= 0.002)
         {
             IsEclkDetected = true;
             EclkText = $"eCLK {FormatEclkBclk(detectedRatio)} MHz";
-            string sourceText = _startupEclkPeakMHz > 0
-                ? $"Core #N 运行最大值 {_startupEclkPeakMHz:0.0} MHz / PBO 最大频率 {_startupEclkPboMaxMHz:0} MHz"
-                : $"eCLK 倍率 {detectedRatio:0.00000}";
-            string busText = _startupEclkBusMHz > 0
-                ? $"，Bus Speed {_startupEclkBusMHz:0.###} MHz"
-                : string.Empty;
+            string sampleText = _startupEclkInliers > 0
+                ? $"保留 {_startupEclkInliers}/{sampleCount} 样本"
+                : $"{sampleCount} 个样本";
+            string detailLine = _startupEclkBusMHz > 0
+                ? $"LHM Bus Speed 核心均值 {_startupEclkBusMHz:0.000} MHz → BCLK2 {FormatEclkBclk(detectedRatio)} MHz（×{detectedRatio:0.00000}，IQR {_startupEclkSpreadMHz:0.000} MHz，{sampleText}）。"
+                : $"BCLK2 {FormatEclkBclk(detectedRatio)} MHz（eCLK 倍率 {detectedRatio:0.00000}，{sampleText}）。";
+
             EclkTooltip =
-                $"已检测到外部时钟发生器（eCLK，启动显示频率读取值）。\n" +
-                $"{sourceText}，BCLK2 ≈ {detectedRatio * 100:0.000} MHz{busText}，{sampleCount} 个样本。\n" +
-                "仅使用 LHM Core #N 的运行时最大值（HWiNFO Max 列），不使用 Core #N (Effective)，也不使用烤机频率。\n" +
-                "图表横轴使用实测有效频率；每核电压窗口的档位/标题按“设定频率 × eCLK 倍率”显示实际频率，窗口内不显示实时有效频率。";
+                $"已检测到外部时钟发生器（eCLK，MAD 离群剔除后的 Bus Speed 核心均值）。\n" +
+                $"{detailLine}\n" +
+                "图表横轴使用实测有效频率；扫描受限判断、每核电压窗口的档位/标题与导出标签按“设定频率 × eCLK 倍率”换算实际频率。";
             return;
         }
 
         IsEclkDetected = false;
         EclkText = "eCLK —";
-        EclkTooltip = "未检测到 eCLK，或 LHM 未提供启动时的 Core #N 显示频率。频率标签按设定频率显示。";
+        EclkTooltip = "未检测到 eCLK（Bus Speed 接近 100.0 MHz 或不可用）。频率标签按设定频率显示。";
     }
 
     private void UpdateChartSubtitle(SweepRunResult? result)

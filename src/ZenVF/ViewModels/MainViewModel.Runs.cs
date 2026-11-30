@@ -138,7 +138,8 @@ public sealed partial class MainViewModel
         HasResult = _singleCoreRun?.CoreVoltages.Count > 0;
         _cts = new CancellationTokenSource();
         _currentRun = SweepRunResult.Create(_cpu, settings!, SweepRunResult.MaxCoreSeries(settings!), DateTime.Now);
-        ApplyEclk(null);
+        ApplySessionEclk(_currentRun);
+        ApplyEclk(_currentRun);
         RebuildCharts(_currentRun, false);
         ChartSubtitle = "全核测试中…";
         StatusText = "全核测试 · 正在设置频率";
@@ -160,11 +161,12 @@ public sealed partial class MainViewModel
                 progress => Dispatch(() => ApplyProgress(progress)),
                 cores => Dispatch(() => AddCoreVoltages(cores)),
                 point => Dispatch(() => AddLivePoint(point)),
-                _cts.Token);
+                _cts.Token,
+                _startupEclkRatio ?? 1.0);
             _runTask = runTask;
 
             SweepRunResult result = await runTask;
-            ApplySessionEclk(result);
+            RefineEclkFromSweep(result);
             _currentRun = result;
             ApplyEclk(result.IsEclkDetected ? result : _singleCoreRun);
             RefreshHasResult();
@@ -181,6 +183,12 @@ public sealed partial class MainViewModel
         catch (OperationCanceledException)
         {
             outcome = RunOutcome.Stopped;
+            if (_currentRun is { CoreVoltages.Count: > 0 } partial)
+            {
+                RefineEclkFromSweep(partial);
+            }
+
+            ApplyEclk(_currentRun is { IsEclkDetected: true } ? _currentRun : _singleCoreRun);
             StatusText = "已停止 · 正在恢复原始频率";
             StageText = "用户中止";
             ProgressPercent = 0;
@@ -224,7 +232,8 @@ public sealed partial class MainViewModel
         HasResult = _currentRun?.CoreVoltages.Count > 0;
         _cts = new CancellationTokenSource();
         _singleCoreRun = SweepRunResult.Create(_cpu, settings!, new List<SweepSeries>(), DateTime.Now);
-        ApplyEclk(null);
+        ApplySessionEclk(_singleCoreRun);
+        ApplyEclk(_singleCoreRun);
         RebuildSingleCoreChart(false);
         ChartSubtitle = "单核测试中…";
         StatusText = "单核测试 · 正在设置频率";
@@ -249,11 +258,12 @@ public sealed partial class MainViewModel
                 entry => Dispatch(() => AddLog(entry)),
                 progress => Dispatch(() => ApplySingleCoreProgress(progress)),
                 frequency => Dispatch(() => AddSingleCoreSweep(frequency)),
-                _cts.Token);
+                _cts.Token,
+                _startupEclkRatio ?? 1.0);
             _runTask = runTask;
 
             SweepRunResult result = await runTask;
-            ApplySessionEclk(result);
+            RefineEclkFromSweep(result);
             _singleCoreRun = result;
             ApplyEclk(result.IsEclkDetected ? result : _currentRun);
             RefreshHasResult();
@@ -270,6 +280,12 @@ public sealed partial class MainViewModel
         catch (OperationCanceledException)
         {
             outcome = RunOutcome.Stopped;
+            if (_singleCoreRun is { CoreVoltages.Count: > 0 } partialSingle)
+            {
+                RefineEclkFromSweep(partialSingle);
+            }
+
+            ApplyEclk(_singleCoreRun is { IsEclkDetected: true } ? _singleCoreRun : _currentRun);
             StatusText = "已停止 · 正在恢复原始频率";
             StageText = "用户中止单核测试";
             ProgressPercent = 0;
@@ -340,29 +356,34 @@ public sealed partial class MainViewModel
         string failedLabel,
         string completedStage)
     {
-        IsRunning = false;
-        // The subtitle is set to "…测试中…" at start and is otherwise only
-        // replaced when a step completes; a stop/failure before the first
-        // step left it stuck.
-        UpdateChartSubtitle(_currentRun);
-        _cts?.Dispose();
-        _cts = null;
-        _runTask = null;
-        await RefreshSmuStateAsync();
-
-        bool restored = await EnsureRestoredAfterRunAsync();
-        string label = outcome switch
+        try
         {
-            RunOutcome.Completed => completedLabel,
-            RunOutcome.Stopped => "已停止",
-            _ => failedLabel
-        };
-        StatusText = restored
-            ? $"{label} · 已恢复原始频率"
-            : $"{label} · 恢复原始频率失败，请重启系统";
-        StageText = restored
-            ? (outcome == RunOutcome.Completed ? completedStage : "已恢复原始频率")
-            : "恢复失败 · 请立即重启系统";
+            // Keep IsRunning true until the post-run restore and SMU refresh
+            // complete so the user cannot start/reconnect or toggle PBO mid-restore.
+            UpdateChartSubtitle(_currentRun);
+
+            bool restored = await EnsureRestoredAfterRunAsync();
+            await RefreshSmuStateAsync();
+            string label = outcome switch
+            {
+                RunOutcome.Completed => completedLabel,
+                RunOutcome.Stopped => "已停止",
+                _ => failedLabel
+            };
+            StatusText = restored
+                ? $"{label} · 已恢复原始频率"
+                : $"{label} · 恢复原始频率失败，请重启系统";
+            StageText = restored
+                ? (outcome == RunOutcome.Completed ? completedStage : "已恢复原始频率")
+                : "恢复失败 · 请立即重启系统";
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+            _runTask = null;
+            IsRunning = false;
+        }
     }
 
     private bool ValidateStart(out SweepSettings? settings)

@@ -84,4 +84,26 @@ public class SweepEngineHelperTests
     {
         Assert.Contains("TDC/EDC", SweepEngine.DescribeLimiter(power: 100, pptLimit: 162, tctl: 70, thermalLimit: 95));
     }
+
+    [Fact]
+    public void StepClockLimitedAccountsForEclkRatio()
+    {
+        // Nominal 5425 MHz @ eCLK 103.69 MHz -> expected ~5625.2 MHz.
+        Assert.False(SweepEngine.IsStepClockLimited(5622.0, 5425, 1.0369));
+        Assert.True(SweepEngine.IsStepClockLimited(5480.0, 5425, 1.0369));
+
+        // Without eCLK, 5480 MHz would not be flagged as limited for 5425 MHz.
+        Assert.False(SweepEngine.IsStepClockLimited(5480.0, 5425, 1.0));
+    }
+
+    [Fact]
+    public void SingleCoreOvershootAccountsForEclkRatio()
+    {
+        // Nominal 5425 MHz @ eCLK 106.00 MHz -> expected 5750.5 MHz.
+        Assert.False(SweepEngine.IsSingleCoreOvershoot(5745.0, 5425, 1.06));
+        Assert.True(SweepEngine.IsSingleCoreOvershoot(6010.0, 5425, 1.06));
+
+        // Without eCLK, 5745 MHz exceeds 5425 + 250 MHz.
+        Assert.True(SweepEngine.IsSingleCoreOvershoot(5745.0, 5425, 1.0));
+    }
 }

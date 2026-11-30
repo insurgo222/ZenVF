@@ -217,7 +217,9 @@ public sealed class CpuDescriptor
             (0x1A, 0x44) => (false, true, false, "Granite Ridge"),
             (0x1A, 0x24) => (false, true, true, "Strix Point"),
             (0x1A, 0x60) => (false, true, true, "Krackan Point"),
-            (0x1A, 0x08) => (false, true, false, "Shimada Peak"),
+            // Threadripper 9000 (Shimada Peak): RSMU command set and >64T
+            // processor-group topology are not verified; do not enable SMU writes.
+            (0x1A, 0x08) => (false, false, false, "Shimada Peak"),
             // No wildcard for the rest of family 19h/1Ah: 19h also contains
             // Zen 3 (Vermeer, Cezanne, Rembrandt...), and RSMU command ids are
             // platform specific. An unknown model must never receive SMU writes.
@@ -266,41 +268,9 @@ public sealed class CpuDescriptor
     {
         try
         {
-            uint length = 0;
-            NativeMethods.GetLogicalProcessorInformation(IntPtr.Zero, ref length);
-            if (length == 0)
-            {
-                return Environment.ProcessorCount;
-            }
-
-            IntPtr buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal((int)length);
-            try
-            {
-                if (!NativeMethods.GetLogicalProcessorInformation(buffer, ref length))
-                {
-                    return Environment.ProcessorCount;
-                }
-
-                int count = 0;
-                int offset = 0;
-                int recordSize = IntPtr.Size == 8 ? 32 : 28;
-                while (offset + recordSize <= length)
-                {
-                    int relationship = System.Runtime.InteropServices.Marshal.ReadInt32(buffer, offset + IntPtr.Size);
-                    if (relationship == 0) // RelationProcessorCore
-                    {
-                        count++;
-                    }
-
-                    offset += recordSize;
-                }
-
-                return count > 0 ? count : Environment.ProcessorCount;
-            }
-            finally
-            {
-                System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
-            }
+            int count = NativeMethods.ReadLogicalProcessorInformation()
+                .Count(record => record.Relationship == 0 && record.ProcessorMask != UIntPtr.Zero);
+            return count > 0 ? count : Environment.ProcessorCount;
         }
         catch
         {

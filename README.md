@@ -56,11 +56,10 @@ ZenVF 是 AMD Zen 4 / Zen 5 的 PBO 频率-电压（V/F）测试工具。它逐�
 | Phoenix / Phoenix 2 / Hawk Point | 19h / 74h、78h、75h | Ryzen 8000G、7040/8040 移动版 |
 | Granite Ridge（含 Fire Range） | 1Ah / 44h | Ryzen 9000 桌面版、9955HX |
 | Strix Point / Krackan Point | 1Ah / 24h、60h | Ryzen AI 300 |
-| Shimada Peak | 1Ah / 08h | Threadripper 9000（命令组未实测） |
 
 - 型号在内置表中时，起始频率最高允许"默认最高频率 + 200 MHz"。
 - 型号不在表中时，起始频率不能超过写入前读到的当前最高频率。
-- Zen 3、Strix Halo、Threadripper 7000 等未列出的平台不支持写入。
+- Zen 3、Strix Halo、Threadripper 7000 / 9000 等未列出的平台不支持写入。
 
 ## 系统要求
 

@@ -13,8 +13,13 @@ namespace ZenVF.ViewModels;
 
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
-    /// <summary>Startup eCLK window: the maximum Core #N / Bus Speed reading within this time is used.</summary>
-    private const int EclkStartupSampleMs = 3000;
+    /// <summary>Startup eCLK window: passive Bus Speed sampling with adaptive convergence.</summary>
+    private const int EclkStartupMinSampleMs = 1500;
+    private const int EclkStartupMaxSampleMs = 3500;
+    private const int EclkStartupPollIntervalMs = 250;
+    private const int EclkStartupDiscardFrames = 2;
+    private const int EclkStartupMinStableSamples = 5;
+    private const double EclkStartupStableSpreadMHz = 0.05;
 
     private readonly AppOptions _options;
     private readonly SweepEngine _engine = new();
@@ -74,13 +79,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _smuStatusText = "SMU —";
     private string _adminText = "—";
     private string _eclkText = "eCLK —";
-    private string _eclkTooltip = "尚未检测到外部时钟发生器。启动时会读取 Core #N 的运行时最大值。";
+    private string _eclkTooltip = "尚未检测到外部时钟发生器。启动时无负载读取 LHM Bus Speed 中位数。";
     private bool _isEclkDetected;
     private double? _startupEclkRatio;
     private int _startupEclkSamples;
-    private double _startupEclkPeakMHz;
-    private double _startupEclkPboMaxMHz;
     private double _startupEclkBusMHz;
+    private double _startupEclkSpreadMHz;
+    private int _startupEclkInliers;
     private string _driverWarningText = string.Empty;
     private bool _driverWarningVisible;
     private bool _isDemo;

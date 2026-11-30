@@ -24,10 +24,22 @@ public sealed class PawnIoNative : IDisposable
     private const uint IoctlExecuteFn = DeviceType | (0x841 << 2);
     private const int FunctionNameLength = 32;
 
+    private readonly object _handleLock = new();
     private SafeFileHandle? _handle;
     private bool _disposed;
 
-    public bool IsLoaded => _handle is { IsInvalid: false, IsClosed: false };
+    public bool IsLoaded
+    {
+        get
+        {
+            lock (_handleLock)
+            {
+                return !_disposed && IsHandleOpen();
+            }
+        }
+    }
+
+    private bool IsHandleOpen() => _handle is { IsInvalid: false, IsClosed: false };
 
     public static bool IsInstalled => FindInstalledVersion() is not null || ServiceExists();
 
@@ -84,44 +96,41 @@ public sealed class PawnIoNative : IDisposable
 
     public void LoadEmbeddedModule(byte[] module)
     {
-        ThrowIfDisposed();
-        CloseHandle();
-
-        _handle = CreateFile(@"\\?\GLOBALROOT\Device\PawnIO",
-            GenericRead | GenericWrite,
-            FileShareRead | FileShareWrite,
-            IntPtr.Zero,
-            OpenExisting,
-            FileAttributeNormal,
-            IntPtr.Zero);
-
-        if (_handle.IsInvalid)
+        lock (_handleLock)
         {
-            int error = Marshal.GetLastWin32Error();
-            _handle.Dispose();
-            _handle = null;
-            throw new Win32Exception(error,
-                error == 5
-                    ? "PawnIO 设备拒绝访问，请以管理员身份运行。"
-                    : "无法打开 PawnIO 设备，请确认 PawnIO 驱动已安装。");
-        }
-
-        if (!DeviceIoControl(_handle, IoctlLoadBinary, module, (uint)module.Length, null, 0, out _, IntPtr.Zero))
-        {
-            int error = Marshal.GetLastWin32Error();
+            ThrowIfDisposed();
             CloseHandle();
-            throw new Win32Exception(error, "PawnIO 模块加载失败。");
+
+            _handle = CreateFile(@"\\?\GLOBALROOT\Device\PawnIO",
+                GenericRead | GenericWrite,
+                FileShareRead | FileShareWrite,
+                IntPtr.Zero,
+                OpenExisting,
+                FileAttributeNormal,
+                IntPtr.Zero);
+
+            if (_handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                _handle.Dispose();
+                _handle = null;
+                throw new Win32Exception(error,
+                    error == 5
+                        ? "PawnIO 设备拒绝访问，请以管理员身份运行。"
+                        : "无法打开 PawnIO 设备，请确认 PawnIO 驱动已安装。");
+            }
+
+            if (!DeviceIoControl(_handle, IoctlLoadBinary, module, (uint)module.Length, null, 0, out _, IntPtr.Zero))
+            {
+                int error = Marshal.GetLastWin32Error();
+                CloseHandle();
+                throw new Win32Exception(error, "PawnIO 模块加载失败。");
+            }
         }
     }
 
     public long[] Execute(string function, long[] input, int outputLength)
     {
-        ThrowIfDisposed();
-        if (!IsLoaded)
-        {
-            return Array.Empty<long>();
-        }
-
         byte[] inputBuffer = new byte[FunctionNameLength + (input.Length * sizeof(long))];
         byte[] name = Encoding.ASCII.GetBytes(function);
         Array.Copy(name, 0, inputBuffer, 0, Math.Min(name.Length, FunctionNameLength - 1));
@@ -131,15 +140,25 @@ public sealed class PawnIoNative : IDisposable
         }
 
         byte[] outputBuffer = new byte[outputLength * sizeof(long)];
-        bool ok = DeviceIoControl(
-            _handle!,
-            IoctlExecuteFn,
-            inputBuffer,
-            (uint)inputBuffer.Length,
-            outputBuffer,
-            (uint)outputBuffer.Length,
-            out uint bytesReturned,
-            IntPtr.Zero);
+        uint bytesReturned;
+        bool ok;
+        lock (_handleLock)
+        {
+            if (_disposed || !IsHandleOpen())
+            {
+                return Array.Empty<long>();
+            }
+
+            ok = DeviceIoControl(
+                _handle!,
+                IoctlExecuteFn,
+                inputBuffer,
+                (uint)inputBuffer.Length,
+                outputBuffer,
+                (uint)outputBuffer.Length,
+                out bytesReturned,
+                IntPtr.Zero);
+        }
 
         if (!ok)
         {
@@ -158,12 +177,7 @@ public sealed class PawnIoNative : IDisposable
 
     public int ExecuteHr(string function, long[] input, uint inputLength, long[] output, uint outputLength, out uint returnedLength)
     {
-        ThrowIfDisposed();
         returnedLength = 0;
-        if (!IsLoaded)
-        {
-            return unchecked((int)0x80070005);
-        }
 
         int count = (int)Math.Min(inputLength, (uint)input.Length);
         byte[] inputBuffer = new byte[FunctionNameLength + (count * sizeof(long))];
@@ -176,19 +190,39 @@ public sealed class PawnIoNative : IDisposable
 
         int outCount = (int)Math.Min(outputLength, (uint)output.Length);
         byte[] outputBuffer = new byte[outCount * sizeof(long)];
-        bool ok = DeviceIoControl(
-            _handle!,
-            IoctlExecuteFn,
-            inputBuffer,
-            (uint)inputBuffer.Length,
-            outputBuffer,
-            (uint)outputBuffer.Length,
-            out uint bytesReturned,
-            IntPtr.Zero);
+        uint bytesReturned;
+        bool ok;
+        int win32Hr = 0;
+        lock (_handleLock)
+        {
+            if (_disposed)
+            {
+                return unchecked((int)0x80070006);
+            }
+
+            if (!IsHandleOpen())
+            {
+                return unchecked((int)0x80070005);
+            }
+
+            ok = DeviceIoControl(
+                _handle!,
+                IoctlExecuteFn,
+                inputBuffer,
+                (uint)inputBuffer.Length,
+                outputBuffer,
+                (uint)outputBuffer.Length,
+                out bytesReturned,
+                IntPtr.Zero);
+            if (!ok)
+            {
+                win32Hr = Marshal.GetHRForLastWin32Error();
+            }
+        }
 
         if (!ok)
         {
-            return Marshal.GetHRForLastWin32Error();
+            return win32Hr;
         }
 
         returnedLength = bytesReturned / sizeof(long);
@@ -202,13 +236,16 @@ public sealed class PawnIoNative : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_handleLock)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        CloseHandle();
+            _disposed = true;
+            CloseHandle();
+        }
     }
 
     private void CloseHandle()

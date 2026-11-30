@@ -214,16 +214,17 @@ public sealed class SweepRunResult
     /// <summary>Whether the original SMU FMax ceiling was restored after the run; null when kept intentionally.</summary>
     public bool? RestoreSucceeded { get; set; }
     /// <summary>
-    /// Estimated external clock ratio: highest runtime Max of the Core #N
-    /// display clock read at startup divided by the current PBO maximum actual
-    /// frequency. 1.0 means eCLK is off or not detectable; values above 1.0 mean
-    /// the CPU core clock is driven by an external BCLK.
+    /// Estimated external clock ratio derived from the passive startup median of
+    /// LHM's Bus Speed sensor divided by 100 MHz. 1.0 or null means eCLK is off
+    /// or indistinguishable from nominal 100 MHz.
     /// </summary>
     public double? EclkRatio { get; set; }
-    /// <summary>Number of startup Core #N samples used for the eCLK estimate.</summary>
+    /// <summary>Number of startup Bus Speed samples used for the eCLK estimate.</summary>
     public int? EclkSampleCount { get; set; }
+    /// <summary>Raw LHM Bus Speed readings collected passively during this sweep.</summary>
+    public List<double> BusSpeedSamples { get; } = new();
 
-    public bool IsEclkDetected => EclkRatio is > 1.0;
+    public bool IsEclkDetected => EclkRatio is double ratio && Math.Abs(ratio - 1.0) >= 0.002;
 
     /// <summary>Empty result for a run on <paramref name="cpu"/> with <paramref name="settings"/>.</summary>
     public static SweepRunResult Create(
@@ -289,6 +290,8 @@ public sealed class FrequencyCoreVoltages
     public int EffectiveFMaxCeiling { get; init; }
     public double PackagePower { get; init; }
     public double Tctl { get; init; }
+    /// <summary>Median LHM Bus Speed observed during this step, in MHz (0 when unavailable).</summary>
+    public double BusSpeedMHz { get; init; }
     /// <summary>Voltage source used for every core in this step (one source per step).</summary>
     public string? VoltageSource { get; init; }
     /// <summary>True when the loaded cores ran clearly below this FMax step (power/current/thermal limited).</summary>

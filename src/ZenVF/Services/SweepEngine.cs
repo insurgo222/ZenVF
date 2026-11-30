@@ -66,7 +66,8 @@ public sealed class SweepEngine
         Action<SweepProgress> progress,
         Action<FrequencyCoreVoltages> coreVoltagesReady,
         Action<SweepPoint> pointReady,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double eclkRatio = 1.0)
     {
         DateTime started = DateTime.Now;
         Stopwatch stopwatch = Stopwatch.StartNew();
@@ -151,6 +152,7 @@ public sealed class SweepEngine
                 List<double> packagePowers = new();
                 List<double> tctlValues = new();
                 List<double> pptLimits = new();
+                List<double> busSpeeds = new();
                 DateTime sampleStart = DateTime.Now;
 
                 while ((DateTime.Now - sampleStart).TotalSeconds < settings.SampleSeconds)
@@ -229,6 +231,12 @@ public sealed class SweepEngine
                         if (snapshot.Tctl > 0)
                         {
                             tctlValues.Add(snapshot.Tctl);
+                        }
+
+                        if (SensorValueSanity.IsPlausibleClock(snapshot.BusSpeedMHz))
+                        {
+                            busSpeeds.Add(snapshot.BusSpeedMHz);
+                            result.BusSpeedSamples.Add(snapshot.BusSpeedMHz);
                         }
 
                         thermal.Check(snapshot.Tctl);
@@ -333,7 +341,9 @@ public sealed class SweepEngine
                 if (coreSummaries.Count > 0)
                 {
                     double stepClock = Median(coreSummaries.Select(c => c.ClockMHz));
-                    bool stepLimited = stepClock < effectiveActual - ClockShortfallToleranceMHz;
+                    double normalizedRatio = NormalizeEclkRatio(eclkRatio);
+                    double expectedClock = ExpectedClockMHz(effectiveActual, normalizedRatio);
+                    bool stepLimited = IsStepClockLimited(stepClock, effectiveActual, normalizedRatio);
                     FrequencyCoreVoltages frequencyCores = new()
                     {
                         RequestedFMax = requestedActual,
@@ -342,6 +352,7 @@ public sealed class SweepEngine
                         EffectiveFMaxCeiling = (int)effectiveCeiling,
                         PackagePower = Math.Round(power, 1),
                         Tctl = Math.Round(tctl, 1),
+                        BusSpeedMHz = busSpeeds.Count > 0 ? Math.Round(Median(busSpeeds), 3) : 0,
                         VoltageSource = stepVoltageSource,
                         IsClockLimited = stepLimited,
                         Cores = coreSummaries
@@ -349,10 +360,13 @@ public sealed class SweepEngine
 
                     if (stepLimited)
                     {
+                        string expectedLabel = Math.Abs(normalizedRatio - 1.0) >= 0.002
+                            ? $"预期 {expectedClock:0} MHz（档位 {effectiveActual} MHz × {normalizedRatio:0.00000}）"
+                            : $"档位 {effectiveActual} MHz";
                         log(new LogEntry
                         {
                             Level = LogLevel.Warning,
-                            Message = $"FMax 实际 {effectiveActual} MHz：全核实测中位频率 {stepClock:0} MHz，低于档位 {effectiveActual - stepClock:0} MHz。"
+                            Message = $"FMax 实际 {effectiveActual} MHz：全核实测中位频率 {stepClock:0} MHz，低于{expectedLabel} {expectedClock - stepClock:0} MHz。"
                                 + $"该档受{DescribeLimiter(power, pptLimit, tctl, cpu.TjMaxC)}限制，而不是 FMax；曲线这一段反映的是限制墙，不是 V/F 特性。"
                         });
                     }
@@ -385,7 +399,7 @@ public sealed class SweepEngine
                             PackagePower = frequencyCores.PackagePower,
                             SampleCount = coreSamples[worstCore.CoreId].Count,
                             Timestamp = DateTime.Now,
-                            IsClockLimited = worstCore.ClockMHz < effectiveActual - ClockShortfallToleranceMHz
+                            IsClockLimited = IsStepClockLimited(worstCore.ClockMHz, effectiveActual, normalizedRatio)
                         };
                         ccdSeries.Add(point);
                         pointReady(point);
@@ -526,7 +540,8 @@ public sealed class SweepEngine
         Action<LogEntry> log,
         Action<SweepProgress> progress,
         Action<FrequencyCoreVoltages> coreVoltagesReady,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double eclkRatio = 1.0)
     {
         DateTime started = DateTime.Now;
         Stopwatch stopwatch = Stopwatch.StartNew();
@@ -596,6 +611,7 @@ public sealed class SweepEngine
                 Dictionary<string, int> stepSources = new();
                 List<double> stepPowers = new();
                 List<double> stepTctls = new();
+                List<double> stepBusSpeeds = new();
 
                 for (int coreIndex = 0; coreIndex < cores.Count; coreIndex++)
                 {
@@ -765,6 +781,12 @@ public sealed class SweepEngine
                                     tctlValues.Add(snapshot.Tctl);
                                 }
 
+                                if (SensorValueSanity.IsPlausibleClock(snapshot.BusSpeedMHz))
+                                {
+                                    stepBusSpeeds.Add(snapshot.BusSpeedMHz);
+                                    result.BusSpeedSamples.Add(snapshot.BusSpeedMHz);
+                                }
+
                                 thermal.Check(snapshot.Tctl);
                             }
 
@@ -850,7 +872,13 @@ public sealed class SweepEngine
                                     Message = $"档位 {requestedActual} MHz · {coreName} 单核 → {sample.ClockMHz:0} MHz @ {sample.Voltage:0.000} V  ({sample.Temperature:0.0} °C)"
                                 });
 
-                                if (sample.ClockMHz < requestedActual * 0.70)
+                                int referenceFMax = effectiveActual > 0 ? effectiveActual : requestedActual;
+                                double normalizedRatio = NormalizeEclkRatio(eclkRatio);
+                                double expectedClock = ExpectedClockMHz(referenceFMax, normalizedRatio);
+                                string targetLabel = Math.Abs(normalizedRatio - 1.0) >= 0.002
+                                    ? $"预期 {expectedClock:0} MHz（档位 {requestedActual} MHz × {normalizedRatio:0.00000}）"
+                                    : $"档位 {requestedActual} MHz";
+                                if (IsSingleCoreUnderclock(sample.ClockMHz, referenceFMax, normalizedRatio))
                                 {
                                     SensorCoreSample? top = lastSnapshot?.Cores
                                         .Where(c => SensorValueSanity.IsPlausibleClock(c.EffectiveClock))
@@ -862,15 +890,15 @@ public sealed class SweepEngine
                                     log(new LogEntry
                                     {
                                         Level = LogLevel.Warning,
-                                        Message = $"{coreName} 实测有效频率 {sample.ClockMHz:0} MHz 明显低于档位 {requestedActual} MHz。{topText}若确认该核心已满载，请检查核心到 LHM 传感器的映射或负载线程绑定。"
+                                        Message = $"{coreName} 实测有效频率 {sample.ClockMHz:0} MHz 明显低于{targetLabel}。{topText}若确认该核心已满载，请检查核心到 LHM 传感器的映射或负载线程绑定。"
                                     });
                                 }
-                                else if (sample.ClockMHz > requestedActual + ClockOvershootToleranceMHz)
+                                else if (IsSingleCoreOvershoot(sample.ClockMHz, referenceFMax, normalizedRatio))
                                 {
                                     log(new LogEntry
                                     {
                                         Level = LogLevel.Warning,
-                                        Message = $"{coreName} 实测有效频率 {sample.ClockMHz:0} MHz 明显高于档位 {requestedActual} MHz，SMU FMax 可能未生效；请检查回读值和 BIOS 的 PBO/FMax 设置。"
+                                        Message = $"{coreName} 实测有效频率 {sample.ClockMHz:0} MHz 明显高于{targetLabel}，SMU FMax 可能未生效；请检查回读值和 BIOS 的 PBO/FMax 设置。"
                                     });
                                 }
                             }
@@ -908,6 +936,7 @@ public sealed class SweepEngine
                         EffectiveFMaxCeiling = (int)effectiveCeiling,
                         PackagePower = stepPowers.Count > 0 ? Math.Round(stepPowers.Average(), 1) : 0,
                         Tctl = stepTctls.Count > 0 ? Math.Round(stepTctls.Max(), 1) : 0,
+                        BusSpeedMHz = stepBusSpeeds.Count > 0 ? Math.Round(Median(stepBusSpeeds), 3) : 0,
                         VoltageSource = ChooseVoltageSource(stepSources),
                         Cores = stepCores
                     };
@@ -1124,6 +1153,21 @@ public sealed class SweepEngine
             ? string.Join(" 和 ", causes)
             : "TDC/EDC 电流墙或其他限制";
     }
+
+    internal static double NormalizeEclkRatio(double eclkRatio) =>
+        eclkRatio is >= 0.90 and <= 1.35 ? eclkRatio : 1.0;
+
+    internal static double ExpectedClockMHz(int nominalFMax, double eclkRatio) =>
+        nominalFMax * NormalizeEclkRatio(eclkRatio);
+
+    internal static bool IsStepClockLimited(double measuredClockMHz, int nominalFMax, double eclkRatio) =>
+        measuredClockMHz < ExpectedClockMHz(nominalFMax, eclkRatio) - ClockShortfallToleranceMHz;
+
+    internal static bool IsSingleCoreUnderclock(double measuredClockMHz, int nominalFMax, double eclkRatio) =>
+        measuredClockMHz < ExpectedClockMHz(nominalFMax, eclkRatio) * 0.70;
+
+    internal static bool IsSingleCoreOvershoot(double measuredClockMHz, int nominalFMax, double eclkRatio) =>
+        measuredClockMHz > ExpectedClockMHz(nominalFMax, eclkRatio) + ClockOvershootToleranceMHz;
 
     private static double Median(IEnumerable<double> values)
     {

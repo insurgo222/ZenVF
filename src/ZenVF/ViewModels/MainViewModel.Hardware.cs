@@ -310,87 +310,53 @@ public sealed partial class MainViewModel
             return;
         }
 
-        int pboMaxMHz = _originalFMaxCeiling > 0
-            ? _cpu.ToActualFMax(_originalFMaxCeiling)
-            : _cpu.StockFMaxMHz ?? 0;
-        if (pboMaxMHz <= 0)
-        {
-            Log(LogLevel.Warning, "eCLK 启动读取跳过：无法确定当前 PBO 最大频率。");
-            return;
-        }
-
         string previousStage = StageText;
         string previousStatus = StatusText;
-        StageText = $"正在读取启动显示频率（约 {EclkStartupSampleMs / 1000} 秒）…";
-        StatusText = "正在读取启动时的最高核心频率…";
-        Log(LogLevel.Info,
-            $"启动 eCLK 读取：连续采样约 {EclkStartupSampleMs / 1000} 秒，读取 LHM Core #N 的运行时最大值（HWiNFO Max 列）与 Bus Speed 最大值；PBO 最大频率 {pboMaxMHz} MHz。");
+        StageText = "正在读取启动总线频率（约 1.5–3.5 秒，无负载）…";
+        StatusText = "正在读取传感器基线…";
 
-        List<SensorCoreSample> samples = new();
-        double busSpeedMHz = 0;
+        List<double> busSamples = new();
+        List<double> allSamples = new();
         try
         {
-            async Task CollectAsync(int durationMs)
+            ISensorService sensorService = _sensors;
+            Stopwatch watch = Stopwatch.StartNew();
+            int frameIndex = 0;
+            while (watch.ElapsedMilliseconds < EclkStartupMaxSampleMs && !_disposed)
             {
-                DateTime start = DateTime.Now;
-                do
+                SensorSnapshot snapshot = await Task.Run(sensorService.Sample);
+                frameIndex++;
+                if (snapshot.HasData && SensorValueSanity.IsPlausibleClock(snapshot.BusSpeedMHz))
                 {
-                    SensorSnapshot snapshot = _sensors.Sample();
-                    if (snapshot.HasData)
+                    allSamples.Add(snapshot.BusSpeedMHz);
+                    if (frameIndex > EclkStartupDiscardFrames)
                     {
-                        if (SensorValueSanity.IsPlausibleClock(snapshot.BusSpeedMHz)
-                            && snapshot.BusSpeedMHz > busSpeedMHz)
-                        {
-                            busSpeedMHz = snapshot.BusSpeedMHz;
-                        }
-
-                        samples.AddRange(snapshot.Cores.Where(core =>
-                        {
-                            double displayMax = Math.Max(core.CoreClock, core.CoreClockMax);
-                            return SensorValueSanity.IsPlausibleClock(displayMax)
-                                && displayMax >= 800;
-                        }));
+                        busSamples.Add(snapshot.BusSpeedMHz);
                     }
-
-                    await Task.Delay(50);
                 }
-                while ((DateTime.Now - start).TotalMilliseconds < durationMs && !_disposed);
-            }
 
-            // Take the maximum over a short window so the bus/clock maximum
-            // converges instead of depending on whichever 50 ms sample happened
-            // first. If the runtime Max is still below PBO after that, a very
-            // short single-core wake is used to give the Core #N Max sensor a
-            // real boost clock; this is not the all-core stress test.
-            await CollectAsync(EclkStartupSampleMs);
-            EclkDetector.Estimate initial = EclkDetector.DetectStartup(samples, pboMaxMHz, busSpeedMHz);
-            if (!initial.Detected)
-            {
-                PhysicalCoreRef? probeCore = _topology?.GetPhysicalCores().FirstOrDefault();
-                if (probeCore is not null)
+                if (watch.ElapsedMilliseconds >= EclkStartupMinSampleMs
+                    && EclkDetector.HasStartupConverged(busSamples, EclkStartupMinStableSamples, EclkStartupStableSpreadMHz))
                 {
-                    StageText = "正在用单核唤醒刷新 Core #N 最大值…";
-                    Log(LogLevel.Info,
-                        "启动 Max 尚未达到 PBO 上限，使用约 0.8 秒单核唤醒刷新 Core #N Max；不写 FMax，不使用 Effective，不运行全核烤机。");
-                    using LoadGenerator probe = new();
-                    probe.StartSingleCore(probeCore);
-                    await CollectAsync(800);
-                    await Task.Run(probe.Stop);
-                    await CollectAsync(100);
+                    break;
                 }
+
+                await Task.Delay(EclkStartupPollIntervalMs);
             }
 
-            EclkDetector.Estimate estimate = EclkDetector.DetectStartup(samples, pboMaxMHz, busSpeedMHz);
-            _startupEclkPeakMHz = estimate.PeakClockMHz;
-            _startupEclkPboMaxMHz = estimate.PboMaxMHz;
-            _startupEclkBusMHz = estimate.BusSpeedMHz;
+            List<double> effectiveSamples = busSamples.Count >= 3 ? busSamples : allSamples;
+            EclkDetector.Estimate estimate = EclkDetector.DetectBusSpeed(effectiveSamples);
+            _startupEclkBusMHz = estimate.RawBclkMHz;
+            _startupEclkSpreadMHz = estimate.SpreadMHz;
+            _startupEclkInliers = estimate.InlierCount;
+
             if (estimate.Detected)
             {
                 _startupEclkRatio = estimate.Ratio;
                 _startupEclkSamples = estimate.SampleCount;
                 ApplyEclk(null);
                 Log(LogLevel.Success,
-                    $"eCLK 启动读取完成：Core #N 运行最大值 {estimate.PeakClockMHz:0.0} MHz，Bus Speed {estimate.BusSpeedMHz:0.###} MHz，PBO 最大频率 {estimate.PboMaxMHz:0} MHz ≈ {estimate.Ratio:0.00000}（BCLK2 ≈ {estimate.BclkMHz:0.###} MHz，{estimate.CoreCount} 核 / {estimate.SampleCount} 个样本）。");
+                    $"eCLK 检测完成：LHM Bus Speed 核心均值 {estimate.RawBclkMHz:0.000} MHz → {estimate.BclkMHz:0.00} MHz（×{estimate.Ratio:0.00000}，IQR {estimate.SpreadMHz:0.000} MHz，保留 {estimate.InlierCount}/{estimate.SampleCount} 样本，用时 {watch.Elapsed.TotalSeconds:0.1} s）。");
             }
             else
             {
@@ -398,13 +364,16 @@ public sealed partial class MainViewModel
                 _startupEclkSamples = 0;
                 ApplyEclk(null);
                 Log(LogLevel.Info,
-                    $"eCLK 启动读取未检测：Core #N 运行最大值 {estimate.PeakClockMHz:0.0} MHz，Bus Speed {estimate.BusSpeedMHz:0.###} MHz，PBO 最大频率 {estimate.PboMaxMHz:0} MHz ≈ {estimate.PeakClockMHz / Math.Max(1, estimate.PboMaxMHz):0.00000}。频率标签按设定频率显示。");
+                    $"eCLK 未检测：LHM Bus Speed 核心均值 {estimate.RawBclkMHz:0.000} MHz（IQR {estimate.SpreadMHz:0.000} MHz，保留 {estimate.InlierCount}/{estimate.SampleCount} 样本，用时 {watch.Elapsed.TotalSeconds:0.1} s）。频率标签按设定频率显示。");
             }
         }
         catch (Exception ex)
         {
             _startupEclkRatio = null;
             _startupEclkSamples = 0;
+            _startupEclkBusMHz = 0;
+            _startupEclkSpreadMHz = 0;
+            _startupEclkInliers = 0;
             ApplyEclk(null);
             Log(LogLevel.Warning, $"eCLK 启动读取失败：{ex.Message}。频率标签按设定频率显示。");
         }
@@ -574,7 +543,7 @@ public sealed partial class MainViewModel
         {
             if (!IsDemo && _smu?.IsAvailable == true && _smu.HasPendingRestore)
             {
-                _smu.RestoreFMax();
+                _smu.RestoreFMax(maxAttempts: 2, retryDelayMs: 150);
             }
         }
         catch
@@ -656,14 +625,21 @@ public sealed partial class MainViewModel
         }
 
         _disposed = true;
+        Task? runTask = _runTask;
+        CancellationTokenSource? cts = _cts;
+        bool runCompleted = runTask is null;
         try
         {
-            _cts?.Cancel();
-            _runTask?.Wait(5000);
+            cts?.Cancel();
+            if (runTask is not null)
+            {
+                runCompleted = runTask.Wait(5000);
+            }
         }
         catch
         {
-            // Ignore shutdown wait failures.
+            // An AggregateException / OperationCanceledException means the task finished.
+            runCompleted = runTask?.IsCompleted ?? true;
         }
 
         // Only restores when ZenVF itself left FMax changed; an FMax set by
@@ -672,7 +648,10 @@ public sealed partial class MainViewModel
 
         _smu?.Dispose();
         _sensors?.Dispose();
-        _cts?.Dispose();
+        if (runCompleted || runTask is { IsCompleted: true })
+        {
+            cts?.Dispose();
+        }
     }
 
     private sealed record SmuConnection(
