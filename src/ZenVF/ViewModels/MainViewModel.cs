@@ -26,6 +26,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly RelayCommand _stopCommand;
     private readonly AsyncRelayCommand _startCommand;
     private readonly AsyncRelayCommand _singleCoreStartCommand;
+    private readonly AsyncRelayCommand _thermalExperimentCommand;
     private readonly AsyncRelayCommand _togglePboCommand;
     private readonly AsyncRelayCommand _installPawnIoCommand;
     private readonly AsyncRelayCommand _reconnectSmuCommand;
@@ -37,6 +38,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private ISensorService? _sensors;
     private SweepRunResult? _currentRun;
     private SweepRunResult? _singleCoreRun;
+    private ThermalExperimentResult? _thermalRun;
     private CancellationTokenSource? _cts;
     private Task? _runTask;
     private uint _originalFMaxCeiling;
@@ -44,6 +46,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _isInitializing = true;
     private bool _isPboArmed;
     private bool _isInputValid;
+    private bool _isThermalInputValid;
     private bool _isHardwareReady;
     private bool _disposed;
     private bool _suppressValidation;
@@ -69,6 +72,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _stepText = "100";
     private string _warmupText = "3";
     private string _sampleText = "3";
+    private LoadProfile _thermalSampleProfile = LoadProfile.Avx2Game;
+    private string _thermalTargetTempText = "90";
+    private string _thermalHeatSecondsText = "20";
+    private string _thermalCooldownSecondsText = "25";
+    private string _thermalSummaryText = "选择采样指令集与目标温度，观测频率/电压随温度的实际变化。";
     private string _stepCountText = "—";
     private string _planSummaryText = "—";
     private string _singleCorePlanText = "每核单独测试参数待检查";
@@ -94,6 +102,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private PlotModel _plotModel;
     private PlotModel _perCorePlotModel;
     private PlotModel _singleCorePlotModel;
+    private PlotModel _thermalPlotModel;
     private IReadOnlyList<CoreLegendGroup> _perCoreLegend = Array.Empty<CoreLegendGroup>();
     private IReadOnlyList<CoreLegendGroup> _singleCoreLegend = Array.Empty<CoreLegendGroup>();
     private SweepSettings? _lastSettings;
@@ -107,9 +116,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _plotModel = ChartBuilder.Build(null, _isDemo);
         _perCorePlotModel = ChartBuilder.BuildPerCore(null, _isDemo);
         _singleCorePlotModel = ChartBuilder.BuildPerCore(null, _isDemo, true);
+        _thermalPlotModel = ChartBuilder.BuildThermalExperiment(null, _isDemo);
 
         _startCommand = new AsyncRelayCommand(StartAsync, () => CanStart, HandleCommandError);
         _singleCoreStartCommand = new AsyncRelayCommand(StartSingleCoreSweepAsync, () => CanStartSingleCore, HandleCommandError);
+        _thermalExperimentCommand = new AsyncRelayCommand(StartThermalExperimentAsync, () => CanStartThermalExperiment, HandleCommandError);
         _stopCommand = new RelayCommand(Stop, () => IsRunning);
         ClearLogCommand = new RelayCommand(() => LogItems.Clear());
         _togglePboCommand = new AsyncRelayCommand(TogglePboAsync, () => CanTogglePbo && !IsRunning, HandleCommandError);
@@ -141,10 +152,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<LogEntry> LogItems { get; } = new();
 
     public event EventHandler? SingleCoreSweepStarted;
+    public event EventHandler? ThermalExperimentStarted;
 
     public RelayCommand StopCommand => _stopCommand;
     public AsyncRelayCommand StartCommand => _startCommand;
     public AsyncRelayCommand SingleCoreStartCommand => _singleCoreStartCommand;
+    public AsyncRelayCommand ThermalExperimentCommand => _thermalExperimentCommand;
     public AsyncRelayCommand TogglePboCommand => _togglePboCommand;
     public AsyncRelayCommand InstallPawnIoCommand => _installPawnIoCommand;
     public AsyncRelayCommand ReconnectSmuCommand => _reconnectSmuCommand;
@@ -169,6 +182,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
+                OnPropertyChanged(nameof(CanStartThermalExperiment));
                 RefreshCommands();
             }
         }
@@ -183,10 +197,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
+                OnPropertyChanged(nameof(CanStartThermalExperiment));
                 OnPropertyChanged(nameof(CanExport));
                 OnPropertyChanged(nameof(CanShowCoreVoltages));
                 OnPropertyChanged(nameof(StartButtonText));
                 OnPropertyChanged(nameof(SingleCoreButtonText));
+                OnPropertyChanged(nameof(ThermalButtonText));
                 RefreshCommands();
             }
         }
@@ -201,6 +217,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
+                OnPropertyChanged(nameof(CanStartThermalExperiment));
                 OnPropertyChanged(nameof(PboToggleHint));
                 OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 RefreshCommands();
@@ -220,6 +237,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
+                OnPropertyChanged(nameof(CanStartThermalExperiment));
                 RefreshCommands();
             }
         }
@@ -264,14 +282,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool IsThermalInputValid
+    {
+        get => _isThermalInputValid;
+        private set
+        {
+            if (Set(ref _isThermalInputValid, value))
+            {
+                OnPropertyChanged(nameof(CanStartThermalExperiment));
+                RefreshCommands();
+            }
+        }
+    }
+
     public bool CanStart => IsHardwareReady && IsPboArmed && IsInputValid && !IsRunning && !IsInitializing;
     public bool CanStartSingleCore => IsHardwareReady && IsPboArmed && IsInputValid && !IsRunning && !IsInitializing;
+    public bool CanStartThermalExperiment => IsHardwareReady && IsPboArmed && IsThermalInputValid && !IsRunning && !IsInitializing;
     public bool CanExport => HasResult && !IsRunning;
     public bool CanShowCoreVoltages =>
         HasResult && !IsRunning
         && (_currentRun?.CoreVoltages.Count > 0 || _singleCoreRun?.CoreVoltages.Count > 0);
     public string StartButtonText => IsRunning ? "测试中…" : "开始全核测试";
     public string SingleCoreButtonText => IsRunning ? "测试中…" : "开始每核单独测试";
+    public string ThermalButtonText => IsRunning ? "测试中…" : "开始温度实验";
 
     public bool HasResult
     {
@@ -491,6 +524,97 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool IsThermalProfileSse2
+    {
+        get => _thermalSampleProfile == LoadProfile.Sse2;
+        set { if (value) SetThermalProfile(LoadProfile.Sse2); }
+    }
+
+    public bool IsThermalProfileAvx2Game
+    {
+        get => _thermalSampleProfile == LoadProfile.Avx2Game;
+        set { if (value) SetThermalProfile(LoadProfile.Avx2Game); }
+    }
+
+    public bool IsThermalProfileAvx2Heavy
+    {
+        get => _thermalSampleProfile == LoadProfile.Avx2Heavy;
+        set { if (value) SetThermalProfile(LoadProfile.Avx2Heavy); }
+    }
+
+    public bool IsThermalProfileAvx512Heavy
+    {
+        get => _thermalSampleProfile == LoadProfile.Avx512Heavy;
+        set { if (value) SetThermalProfile(LoadProfile.Avx512Heavy); }
+    }
+
+    public string ThermalProfileDescription => _thermalSampleProfile switch
+    {
+        LoadProfile.Sse2 => "锁定“起始频率”，先按目标温度 PI 恒温蓄热，再锁频切回纯 SSE2 采同频降温曲线。",
+        LoadProfile.Avx2Game => "先跑 6 s AVX2 游戏混合负载低温摸底，再恒温蓄热后切回 AVX2 采全温区频率/电压变化。",
+        LoadProfile.Avx2Heavy => "直接用 AVX2 FP64 FMA 重负载连续升温至上限，全程观测何温度点开始降频。",
+        LoadProfile.Avx512Heavy => "直接用 AVX-512 FP64 FMA 极限重负载连续升温至上限，测试极限电流/温度降频阈值。",
+        _ => string.Empty
+    };
+
+    private void SetThermalProfile(LoadProfile profile)
+    {
+        if (_thermalSampleProfile == profile)
+        {
+            return;
+        }
+
+        _thermalSampleProfile = profile;
+        OnPropertyChanged(nameof(IsThermalProfileSse2));
+        OnPropertyChanged(nameof(IsThermalProfileAvx2Game));
+        OnPropertyChanged(nameof(IsThermalProfileAvx2Heavy));
+        OnPropertyChanged(nameof(IsThermalProfileAvx512Heavy));
+        OnPropertyChanged(nameof(ThermalProfileDescription));
+        ValidateInputs();
+    }
+
+    public string ThermalTargetTempText
+    {
+        get => _thermalTargetTempText;
+        set
+        {
+            if (Set(ref _thermalTargetTempText, value))
+            {
+                ValidateInputs();
+            }
+        }
+    }
+
+    public string ThermalHeatSecondsText
+    {
+        get => _thermalHeatSecondsText;
+        set
+        {
+            if (Set(ref _thermalHeatSecondsText, value))
+            {
+                ValidateInputs();
+            }
+        }
+    }
+
+    public string ThermalCooldownSecondsText
+    {
+        get => _thermalCooldownSecondsText;
+        set
+        {
+            if (Set(ref _thermalCooldownSecondsText, value))
+            {
+                ValidateInputs();
+            }
+        }
+    }
+
+    public string ThermalSummaryText
+    {
+        get => _thermalSummaryText;
+        private set => Set(ref _thermalSummaryText, value);
+    }
+
     public string PlanSummaryText
     {
         get => _planSummaryText;
@@ -603,6 +727,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         private set => Set(ref _singleCorePlotModel, value);
     }
 
+    public PlotModel ThermalPlotModel
+    {
+        get => _thermalPlotModel;
+        private set => Set(ref _thermalPlotModel, value);
+    }
+
     /// <summary>Per-core chart legend, one row per CCD.</summary>
     public IReadOnlyList<CoreLegendGroup> PerCoreLegend
     {
@@ -619,6 +749,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public SweepRunResult? CurrentRun => _currentRun;
     public SweepRunResult? SingleCoreRun => _singleCoreRun;
+    public ThermalExperimentResult? ThermalRun => _thermalRun;
 
     public async Task InitializeAsync()
     {
@@ -714,6 +845,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _startCommand.RaiseCanExecuteChanged();
         _singleCoreStartCommand.RaiseCanExecuteChanged();
+        _thermalExperimentCommand.RaiseCanExecuteChanged();
         _stopCommand.RaiseCanExecuteChanged();
         _togglePboCommand.RaiseCanExecuteChanged();
         _installPawnIoCommand.RaiseCanExecuteChanged();

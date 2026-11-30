@@ -21,11 +21,17 @@ public sealed partial class MainViewModel
             return;
         }
 
+        ThermalExperimentSettings? thermalSettings = BuildThermalSettings();
+        string? thermalError = thermalSettings is null || _topology is null
+            ? "请输入有效的温度实验整数参数。"
+            : ValidateThermalSettings(thermalSettings);
+        IsThermalInputValid = thermalError is null;
+
         SweepSettings? settings = BuildSettings();
         if (settings is null || _topology is null)
         {
             IsInputValid = false;
-            ValidationMessage = "请输入有效的整数参数。";
+            ValidationMessage = thermalError ?? "请输入有效的整数参数。";
             StepCountText = "—";
             PlanSummaryText = "检查输入参数";
             SingleCorePlanText = "检查每核单独测试参数";
@@ -38,7 +44,7 @@ public sealed partial class MainViewModel
         }
 
         string? error = ValidateSettings(settings);
-        ValidationMessage = error ?? string.Empty;
+        ValidationMessage = error ?? thermalError ?? string.Empty;
         IsInputValid = error is null;
         _lastSettings = settings;
         StepCountText = error is null ? settings.StepCount.ToString() : "—";
@@ -76,6 +82,34 @@ public sealed partial class MainViewModel
         uint referenceCeiling = _smu?.RestoreTarget ?? _originalFMaxCeiling;
         int? currentActual = referenceCeiling > 0 ? ActualFromCeiling(referenceCeiling) : null;
         return settings.Validate(_cpu?.StockFMaxMHz, _cpu?.BaseClockMHz, currentActual);
+    }
+
+    private string? ValidateThermalSettings(ThermalExperimentSettings settings)
+    {
+        uint referenceCeiling = _smu?.RestoreTarget ?? _originalFMaxCeiling;
+        int? currentActual = referenceCeiling > 0 ? ActualFromCeiling(referenceCeiling) : null;
+        return settings.Validate(_cpu?.StockFMaxMHz, _cpu?.BaseClockMHz, currentActual);
+    }
+
+    private ThermalExperimentSettings? BuildThermalSettings()
+    {
+        if (!TryParse(StartFMaxText, out int target) ||
+            !TryParse(ThermalTargetTempText, out int targetTemp) ||
+            !TryParse(ThermalHeatSecondsText, out int heat) ||
+            !TryParse(ThermalCooldownSecondsText, out int cooldown))
+        {
+            return null;
+        }
+
+        return new ThermalExperimentSettings
+        {
+            TargetFMax = target,
+            TargetHeatTempC = targetTemp,
+            HeatSeconds = heat,
+            CooldownSeconds = cooldown,
+            SampleProfile = _thermalSampleProfile,
+            SelectedCcds = CcdOptions.Where(c => c.IsSelected).Select(c => c.Index).ToHashSet()
+        };
     }
 
     private SweepSettings? BuildSettings()
@@ -329,6 +363,138 @@ public sealed partial class MainViewModel
         }
     }
 
+    private async Task StartThermalExperimentAsync()
+    {
+        ThermalExperimentSettings? settings = BuildThermalSettings();
+        if (settings is null)
+        {
+            ValidationMessage = "请输入有效的温度实验整数参数。";
+            return;
+        }
+
+        string? error = ValidateThermalSettings(settings);
+        if (error is not null)
+        {
+            ValidationMessage = error;
+            StatusText = "无法开始 · 参数无效";
+            Log(LogLevel.Warning, error);
+            return;
+        }
+
+        if (!IsPboArmed)
+        {
+            StatusText = "无法开始 · 请先打开最高频率接管";
+            Log(LogLevel.Warning, "请先打开“最高频率接管”开关。");
+            return;
+        }
+
+        if (!IsHardwareReady)
+        {
+            StatusText = "无法开始 · 驱动或 SMU 不可用";
+            return;
+        }
+
+        ValidationMessage = string.Empty;
+
+        if (IsDemo)
+        {
+            await RunDemoThermalExperimentAsync(settings);
+            return;
+        }
+
+        if (!await TryPrepareHardwareRunAsync("无法读取当前最高频率，已取消温度实验。"))
+        {
+            return;
+        }
+
+        if (_smu is null || _topology is null || _cpu is null || _sensors is null)
+        {
+            return;
+        }
+
+        _runPlannedSeconds = settings.ApproximateDurationSeconds;
+        IsRunning = true;
+        ProgressPercent = 0;
+        ProgressTimeText = $"预计剩余 {FormatClock(TimeSpan.FromSeconds(_runPlannedSeconds))} · 已用 00:00";
+        _cts = new CancellationTokenSource();
+        _thermalRun = new ThermalExperimentResult
+        {
+            CpuName = _cpu.Name,
+            TargetFMax = settings.TargetFMax,
+            TargetFMaxCeiling = (int)_cpu.ToCeilingFMax(settings.TargetFMax),
+            HeavyProfileName = LoadGenerator.HeavyProfileName,
+            SampleProfile = settings.SampleProfile,
+            SampleProfileName = LoadGenerator.DescribeProfile(settings.SampleProfile),
+            Settings = settings,
+            Started = DateTime.Now,
+            EclkRatio = _startupEclkRatio
+        };
+        RefreshHasResult();
+        RebuildThermalChart(false);
+        UpdateThermalSummary(_thermalRun);
+        StatusText = $"温度实验 · {settings.TargetFMax} MHz · {LoadGenerator.DescribeProfile(settings.SampleProfile)}";
+        StageText = $"准备 {LoadGenerator.DescribeProfile(settings.SampleProfile)} 温度测试";
+        ThermalExperimentStarted?.Invoke(this, EventArgs.Empty);
+
+        RunOutcome outcome = RunOutcome.Failed;
+        string completedStage = string.Empty;
+        try
+        {
+            SmuController smu = _smu;
+            ISensorService sensors = _sensors;
+            CpuTopology topology = _topology;
+            CpuDescriptor cpu = _cpu;
+            CancellationToken token = _cts.Token;
+            double eclkRatio = _startupEclkRatio ?? 1.0;
+
+            Task<ThermalExperimentResult> runTask = Task.Run(() => _engine.RunThermalExperimentAsync(
+                smu,
+                sensors,
+                topology,
+                cpu,
+                settings,
+                entry => Dispatch(() => AddLog(entry)),
+                progress => Dispatch(() => ApplyThermalProgress(progress)),
+                sample => Dispatch(() => AddThermalSample(sample)),
+                token,
+                eclkRatio,
+                heatSample => Dispatch(() => AddThermalHeatSample(heatSample))));
+            _runTask = runTask;
+
+            ThermalExperimentResult result = await runTask;
+            _thermalRun = result;
+            RefreshHasResult();
+            RebuildThermalChart(false);
+            UpdateThermalSummary(result);
+            outcome = RunOutcome.Completed;
+            completedStage = $"完成 · {result.Samples.Count} 个降温样本";
+            StatusText = "温度实验完成 · 正在确认原始频率";
+            StageText = completedStage;
+            ProgressPercent = 100;
+            ProgressTimeText = $"总用时 {FormatClock((result.Finished ?? DateTime.Now) - result.Started)}";
+        }
+        catch (OperationCanceledException)
+        {
+            outcome = RunOutcome.Stopped;
+            StatusText = "已停止 · 正在恢复原始频率";
+            StageText = "用户中止温度实验";
+            ProgressPercent = 0;
+            ProgressTimeText = "已停止";
+            Log(LogLevel.Warning, "温度实验已由用户停止。");
+        }
+        catch (Exception ex)
+        {
+            StatusText = "温度实验失败 · 正在恢复原始频率";
+            StageText = "发生错误";
+            ProgressTimeText = "已中止";
+            Log(LogLevel.Error, ex.Message);
+        }
+        finally
+        {
+            await FinishRunAsync(outcome, "温度实验完成", "温度实验失败", completedStage);
+        }
+    }
+
     /// <summary>
     /// Checks shared by both hardware runs: hardware is ready and the current
     /// FMax can be read off the UI thread; records it as the original if none
@@ -470,6 +636,56 @@ public sealed partial class MainViewModel
     private void ApplySingleCoreProgress(SweepProgress progress)
     {
         UpdateProgressDisplay(progress, "单核测试", null, null);
+    }
+
+    private void ApplyThermalProgress(SweepProgress progress)
+    {
+        if (!IsRunning || _cts?.IsCancellationRequested == true)
+        {
+            return;
+        }
+
+        double fraction = Math.Clamp(progress.Fraction, 0, 1);
+        ProgressPercent = (int)Math.Round(fraction * 100);
+        StatusText = $"温度实验 · {progress.Frequency} MHz";
+        StageText = progress.Stage;
+        ProgressTimeText = FormatProgressTime(fraction, progress.Elapsed, _runPlannedSeconds);
+    }
+
+    private void AddThermalHeatSample(ThermalExperimentSample sample)
+    {
+        if (_thermalRun is null)
+        {
+            return;
+        }
+
+        if (!_thermalRun.HeatSamples.Contains(sample))
+        {
+            _thermalRun.HeatSamples.Add(sample);
+        }
+
+        _thermalRun.HeatPeakTctl = Math.Max(_thermalRun.HeatPeakTctl, sample.Tctl);
+        _thermalRun.HeatPeakPower = Math.Max(_thermalRun.HeatPeakPower, sample.PackagePower);
+        RefreshHasResult();
+        RebuildThermalChart(false);
+        UpdateThermalSummary(_thermalRun);
+    }
+
+    private void AddThermalSample(ThermalExperimentSample sample)
+    {
+        if (_thermalRun is null)
+        {
+            return;
+        }
+
+        if (!_thermalRun.Samples.Contains(sample))
+        {
+            _thermalRun.Samples.Add(sample);
+        }
+
+        RefreshHasResult();
+        RebuildThermalChart(false);
+        UpdateThermalSummary(_thermalRun);
     }
 
     private void UpdateProgressDisplay(

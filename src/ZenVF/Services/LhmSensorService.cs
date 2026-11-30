@@ -103,6 +103,7 @@ public sealed class LhmSensorService : ISensorService
                 int expectedCores = _topology.Ccds.Sum(c => c.PhysicalCoreCount);
                 bool pmCoreVoltages = false;
                 double[] pmVoltages = Array.Empty<double>();
+                double[] pmTemperatures = Array.Empty<double>();
                 double packageVoltage = 0;
                 double pmPptLimit = 0;
                 double pmTdcLimit = 0;
@@ -115,7 +116,8 @@ public sealed class LhmSensorService : ISensorService
                         out packageVoltage,
                         out pmPptLimit,
                         out pmTdcLimit,
-                        out pmEdcLimit);
+                        out pmEdcLimit,
+                        out pmTemperatures);
                 }
 
                 _cpu.Update();
@@ -232,7 +234,9 @@ public sealed class LhmSensorService : ISensorService
                                     CoreClockMax = c.CoreClockMax,
                                     EffectiveClock = c.EffectiveClock,
                                     Vid = voltage,
-                                    Temperature = c.Temperature
+                                    Temperature = c.Temperature > 0
+                                        ? c.Temperature
+                                        : (index >= 0 && index < pmTemperatures.Length ? pmTemperatures[index] : 0)
                                 };
                             }).ToList();
                             pmTableApplied = true;
@@ -252,15 +256,45 @@ public sealed class LhmSensorService : ISensorService
 
                 if (!pmTableApplied && fallbackVoltage > 0)
                 {
-                    cores = cores.Select(c => c.Vid <= 0 ? new SensorCoreSample
+                    cores = cores.Select(c =>
                     {
-                        CoreId = c.CoreId,
-                        CoreClock = c.CoreClock,
-                        CoreClockMax = c.CoreClockMax,
-                        EffectiveClock = c.EffectiveClock,
-                        Vid = fallbackVoltage,
-                        Temperature = c.Temperature
-                    } : c).ToList();
+                        int index = c.CoreId - 1;
+                        double temp = c.Temperature > 0
+                            ? c.Temperature
+                            : (index >= 0 && index < pmTemperatures.Length ? pmTemperatures[index] : 0);
+                        return (c.Vid <= 0 || (c.Temperature <= 0 && temp > 0))
+                            ? new SensorCoreSample
+                            {
+                                CoreId = c.CoreId,
+                                CoreClock = c.CoreClock,
+                                CoreClockMax = c.CoreClockMax,
+                                EffectiveClock = c.EffectiveClock,
+                                Vid = c.Vid <= 0 ? fallbackVoltage : c.Vid,
+                                Temperature = temp
+                            }
+                            : c;
+                    }).ToList();
+                }
+                else if (!pmTableApplied && pmTemperatures.Length > 0)
+                {
+                    cores = cores.Select(c =>
+                    {
+                        int index = c.CoreId - 1;
+                        double temp = c.Temperature > 0
+                            ? c.Temperature
+                            : (index >= 0 && index < pmTemperatures.Length ? pmTemperatures[index] : 0);
+                        return c.Temperature <= 0 && temp > 0
+                            ? new SensorCoreSample
+                            {
+                                CoreId = c.CoreId,
+                                CoreClock = c.CoreClock,
+                                CoreClockMax = c.CoreClockMax,
+                                EffectiveClock = c.EffectiveClock,
+                                Vid = c.Vid,
+                                Temperature = temp
+                            }
+                            : c;
+                    }).ToList();
                 }
 
                 bool hasPerCoreVoltage = cores.Count > 0

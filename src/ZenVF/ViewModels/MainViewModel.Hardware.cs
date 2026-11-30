@@ -357,7 +357,7 @@ public sealed partial class MainViewModel
                 _startupEclkSamples = estimate.SampleCount;
                 ApplyEclk(null);
                 Log(LogLevel.Success,
-                    $"eCLK 检测完成：LHM Bus Speed 核心均值 {estimate.RawBclkMHz:0.000} MHz → {estimate.BclkMHz:0.00} MHz（×{estimate.Ratio:0.00000}，IQR {estimate.SpreadMHz:0.000} MHz，保留 {estimate.InlierCount}/{estimate.SampleCount} 样本，用时 {watch.Elapsed.TotalSeconds:0.1} s）。");
+                    $"eCLK 检测完成：LHM Bus Speed 核心均值 {estimate.RawBclkMHz:0.000} MHz → {estimate.BclkMHz:0.00} MHz（×{estimate.Ratio:0.00000}，IQR {estimate.SpreadMHz:0.000} MHz，保留 {estimate.InlierCount}/{estimate.SampleCount} 样本，用时 {watch.Elapsed.TotalSeconds:0.0} s）。");
             }
             else
             {
@@ -365,7 +365,7 @@ public sealed partial class MainViewModel
                 _startupEclkSamples = 0;
                 ApplyEclk(null);
                 Log(LogLevel.Info,
-                    $"eCLK 未检测：LHM Bus Speed 核心均值 {estimate.RawBclkMHz:0.000} MHz（IQR {estimate.SpreadMHz:0.000} MHz，保留 {estimate.InlierCount}/{estimate.SampleCount} 样本，用时 {watch.Elapsed.TotalSeconds:0.1} s）。频率标签按设定频率显示。");
+                    $"eCLK 未检测：LHM Bus Speed 核心均值 {estimate.RawBclkMHz:0.000} MHz（IQR {estimate.SpreadMHz:0.000} MHz，保留 {estimate.InlierCount}/{estimate.SampleCount} 样本，用时 {watch.Elapsed.TotalSeconds:0.0} s）。频率标签按设定频率显示。");
             }
         }
         catch (Exception ex)

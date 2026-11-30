@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private LineSeries? _hoveredMainLine;
     private LineSeries? _hoveredCoreLine;
     private LineSeries? _hoveredSingleCoreLine;
+    private LineSeries? _hoveredThermalLine;
 
     public MainWindow(AppOptions options)
     {
@@ -38,6 +39,7 @@ public partial class MainWindow : Window
         DataContext = _vm;
         _vm.LogItems.CollectionChanged += OnLogItemsChanged;
         _vm.SingleCoreSweepStarted += (_, _) => ChartTabs.SelectedIndex = 2;
+        _vm.ThermalExperimentStarted += (_, _) => ChartTabs.SelectedIndex = 3;
         ThemeManager.ThemeChanged += OnThemeChanged;
         Closed += OnClosed;
 
@@ -47,12 +49,15 @@ public partial class MainWindow : Window
         ConfigurePassiveController(MainPlotView);
         ConfigurePassiveController(PerCorePlotView);
         ConfigurePassiveController(SingleCorePlotView);
+        ConfigurePassiveController(ThermalPlotView);
         MainPlotView.PreviewMouseWheel += PlotView_PreviewMouseWheel;
         PerCorePlotView.PreviewMouseWheel += PlotView_PreviewMouseWheel;
         SingleCorePlotView.PreviewMouseWheel += PlotView_PreviewMouseWheel;
+        ThermalPlotView.PreviewMouseWheel += PlotView_PreviewMouseWheel;
         MainPlotView.PreviewMouseLeftButtonDown += PlotView_PreviewMouseLeftButtonDown;
         PerCorePlotView.PreviewMouseLeftButtonDown += PlotView_PreviewMouseLeftButtonDown;
         SingleCorePlotView.PreviewMouseLeftButtonDown += PlotView_PreviewMouseLeftButtonDown;
+        ThermalPlotView.PreviewMouseLeftButtonDown += PlotView_PreviewMouseLeftButtonDown;
 
         if (_screenshotMode)
         {
@@ -331,7 +336,10 @@ public partial class MainWindow : Window
 
     private void ExportCsv_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm.CurrentRun is null && _vm.SingleCoreRun is null)
+        if (_vm.CurrentRun is null
+            && _vm.SingleCoreRun is null
+            && _vm.ThermalRun is not { Samples.Count: > 0 }
+            and not { HeatSamples.Count: > 0 })
         {
             return;
         }
@@ -351,7 +359,7 @@ public partial class MainWindow : Window
 
         try
         {
-            ChartBuilder.ExportCsv(_vm.CurrentRun, dialog.FileName, _vm.SingleCoreRun);
+            ChartBuilder.ExportCsv(_vm.CurrentRun, dialog.FileName, _vm.SingleCoreRun, _vm.ThermalRun);
             _vm.Log(LogLevel.Success, $"CSV 已导出：{dialog.FileName}");
         }
         catch (Exception ex)
@@ -382,7 +390,7 @@ public partial class MainWindow : Window
 
         try
         {
-            ChartBuilder.ExportMarkdown(_vm.CurrentRun, dialog.FileName, _vm.SingleCoreRun);
+            ChartBuilder.ExportMarkdown(_vm.CurrentRun, dialog.FileName, _vm.SingleCoreRun, _vm.ThermalRun);
             _vm.Log(LogLevel.Success, $"Markdown 已导出：{dialog.FileName}");
         }
         catch (Exception ex)
@@ -423,6 +431,7 @@ public partial class MainWindow : Window
         {
             1 => _vm.PerCorePlotModel,
             2 => _vm.SingleCorePlotModel,
+            3 => _vm.ThermalPlotModel,
             _ => _vm.PlotModel
         };
     }
@@ -499,6 +508,24 @@ public partial class MainWindow : Window
     private void SingleCorePlotView_MouseLeave(object sender, MouseEventArgs e)
     {
         ResetHover(ref _hoveredSingleCoreLine, SingleCorePlotView, SingleCoreHoverTip);
+    }
+
+    private void ThermalPlotView_MouseMove(object sender, MouseEventArgs e)
+    {
+        HandlePlotMouseMove(
+            ThermalPlotView,
+            e,
+            ThermalHoverLayer,
+            ThermalHoverTip,
+            ThermalHoverSwatch,
+            ThermalHoverTitle,
+            ThermalHoverDetail,
+            ref _hoveredThermalLine);
+    }
+
+    private void ThermalPlotView_MouseLeave(object sender, MouseEventArgs e)
+    {
+        ResetHover(ref _hoveredThermalLine, ThermalPlotView, ThermalHoverTip);
     }
 
     private static void HandlePlotMouseMove(
@@ -614,12 +641,25 @@ public partial class MainWindow : Window
         }
 
         title.Text = hoverTitle;
-        bool clockLimited = tag.PointClockLimited is { Count: > 0 } limited
-            && pointIndex >= 0
-            && pointIndex < limited.Count
-            && limited[pointIndex];
-        detail.Text = $"{point.X:0} MHz   ·   {point.Y:0.000} V"
-            + (clockLimited ? "\n频率受限：实测频率比档位低 100 MHz 以上" : string.Empty);
+        if (string.Equals(tag.XUnit, "°C", StringComparison.Ordinal))
+        {
+            string clockLine = tag.PointClocksMHz is { Count: > 0 } clocks
+                && pointIndex >= 0
+                && pointIndex < clocks.Count
+                && clocks[pointIndex] > 0
+                ? $"\n实测有效频率：{clocks[pointIndex]:0.0} MHz"
+                : string.Empty;
+            detail.Text = $"{point.X:0.0} °C   ·   {point.Y:0.000} V{clockLine}";
+        }
+        else
+        {
+            bool clockLimited = tag.PointClockLimited is { Count: > 0 } limited
+                && pointIndex >= 0
+                && pointIndex < limited.Count
+                && limited[pointIndex];
+            detail.Text = $"{point.X:0} MHz   ·   {point.Y:0.000} V"
+                + (clockLimited ? "\n频率受限：实测频率比档位低 100 MHz 以上" : string.Empty);
+        }
         tip.Visibility = Visibility.Visible;
     }
 
@@ -671,6 +711,7 @@ public partial class MainWindow : Window
         ResetHover(ref _hoveredMainLine, MainPlotView, MainHoverTip);
         ResetHover(ref _hoveredCoreLine, PerCorePlotView, CoreHoverTip);
         ResetHover(ref _hoveredSingleCoreLine, SingleCorePlotView, SingleCoreHoverTip);
+        ResetHover(ref _hoveredThermalLine, ThermalPlotView, ThermalHoverTip);
     }
 
     private static void ResetHover(
@@ -744,7 +785,7 @@ public partial class MainWindow : Window
 
     private string DefaultFileName(string extension)
     {
-        string cpu = _vm.CurrentRun?.CpuName ?? _vm.SingleCoreRun?.CpuName ?? "ZenVF";
+        string cpu = _vm.CurrentRun?.CpuName ?? _vm.SingleCoreRun?.CpuName ?? _vm.ThermalRun?.CpuName ?? "ZenVF";
         cpu = cpu.Replace("AMD ", string.Empty).Replace(" ", "_").Replace("/", "_");
         return $"ZenVF_{cpu}_{DateTime.Now:yyyyMMdd_HHmm}.{extension}";
     }

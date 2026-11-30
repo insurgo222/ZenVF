@@ -161,7 +161,9 @@ public static class ChartBuilder
         IReadOnlyList<int>? PointCoreIds = null,
         int? CcdIndex = null,
         string? LegendText = null,
-        IReadOnlyList<bool>? PointClockLimited = null);
+        IReadOnlyList<bool>? PointClockLimited = null,
+        string XUnit = "MHz",
+        IReadOnlyList<double>? PointClocksMHz = null);
 
     /// <summary>
     /// Hollow ring drawn over a max-core point whose step was clock limited
@@ -900,6 +902,333 @@ public static class ChartBuilder
         return model;
     }
 
+    public static PlotModel BuildThermalExperiment(ThermalExperimentResult? result, bool isDemo)
+    {
+        PlotModel model = new()
+        {
+            Background = Background,
+            PlotAreaBackground = PlotBackground,
+            PlotAreaBorderColor = AxisLine,
+            PlotAreaBorderThickness = new OxyThickness(1),
+            TextColor = Text,
+            TitleColor = Text,
+            DefaultFontSize = 12,
+            IsLegendVisible = true
+        };
+
+        model.Legends.Add(new Legend
+        {
+            LegendPosition = LegendPosition.TopLeft,
+            LegendPlacement = LegendPlacement.Inside,
+            LegendOrientation = LegendOrientation.Horizontal,
+            LegendBackground = LegendBackground,
+            LegendBorder = LegendBorder,
+            LegendBorderThickness = 1,
+            LegendFont = "Bahnschrift",
+            LegendFontSize = 11.5,
+            LegendTextColor = LegendTextColor,
+            LegendMargin = 14
+        });
+
+        List<ThermalExperimentSample> rawValid = result?.Samples
+            .Where(s => s.Tctl > 0
+                        && double.IsFinite(s.Tctl)
+                        && (SensorValueSanity.IsPlausibleVoltage(s.MeanCoreVoltage)
+                            || SensorValueSanity.IsPlausibleVoltage(s.MaxCoreVoltage)))
+            .ToList() ?? new();
+
+        LoadProfile sampleProfile = result?.SampleProfile ?? LoadProfile.Sse2;
+        List<ThermalExperimentSample> valid = (sampleProfile == LoadProfile.Sse2
+                ? FilterStableClockSamples(rawValid)
+                : rawValid)
+            .OrderBy(s => s.Tctl)
+            .ToList();
+
+        List<ThermalExperimentSample> rawHeatValid = result?.HeatSamples
+            .Where(s => s.Tctl > 0
+                        && double.IsFinite(s.Tctl)
+                        && SensorValueSanity.IsPlausibleVoltage(s.MeanCoreVoltage))
+            .OrderBy(s => s.Tctl)
+            .ToList() ?? new();
+
+        List<ThermalExperimentSample> warmHeatValid = rawHeatValid
+            .Where(s => s.ElapsedSeconds >= 1.0)
+            .ToList();
+        List<ThermalExperimentSample> heatValid = warmHeatValid.Count >= 2 ? warmHeatValid : rawHeatValid;
+
+        if (valid.Count == 0 && heatValid.Count == 0)
+        {
+            AddEmptyAxes(model, "等待温度实验数据", "在上方选择指令集与参数后点击“开始温度实验”，悬停曲线点可查看实时测得频率");
+            model.IsLegendVisible = false;
+            return model;
+        }
+
+        List<ThermalExperimentSample> boundsSamples = valid.Concat(heatValid).ToList();
+        double minTemp = boundsSamples.Min(s => s.Tctl);
+        double maxTemp = boundsSamples.Max(s => s.Tctl);
+        double xMin = Math.Floor(minTemp - 2.0);
+        double xMax = Math.Ceiling(maxTemp + 2.0);
+        if (xMax - xMin < 10.0)
+        {
+            double mid = (xMin + xMax) / 2.0;
+            xMin = Math.Floor(mid - 5.0);
+            xMax = Math.Ceiling(mid + 5.0);
+        }
+
+        List<ThermalExperimentSample> voltageBoundsSamples = valid.Count > 0 ? valid : heatValid;
+        List<double> allVoltages = new();
+        foreach (ThermalExperimentSample sample in voltageBoundsSamples)
+        {
+            if (SensorValueSanity.IsPlausibleVoltage(sample.MeanCoreVoltage))
+            {
+                allVoltages.Add(sample.MeanCoreVoltage);
+            }
+
+            if (SensorValueSanity.IsPlausibleVoltage(sample.MaxCoreVoltage))
+            {
+                allVoltages.Add(sample.MaxCoreVoltage);
+            }
+
+            if (SensorValueSanity.IsPlausibleVoltage(sample.VddcrVdd))
+            {
+                allVoltages.Add(sample.VddcrVdd);
+            }
+        }
+
+        double minVoltage = allVoltages.Count > 0 ? allVoltages.Min() : 1.00;
+        double maxVoltage = allVoltages.Count > 0 ? allVoltages.Max() : 1.35;
+        double yMin = Math.Max(0.50, Math.Floor((minVoltage - 0.008) * 100.0) / 100.0);
+        double yMax = Math.Min(2.00, Math.Ceiling((maxVoltage + 0.012) * 100.0) / 100.0);
+        if (yMax - yMin < 0.04)
+        {
+            double mid = (yMin + yMax) / 2.0;
+            yMin = Math.Max(0.50, Math.Floor((mid - 0.02) * 100.0) / 100.0);
+            yMax = Math.Min(2.00, Math.Ceiling((mid + 0.02) * 100.0) / 100.0);
+        }
+
+        double vSpan = yMax - yMin;
+        double majorY = vSpan <= 0.12 ? 0.01 : 0.02;
+
+        LinearAxis xAxis = new()
+        {
+            Position = AxisPosition.Bottom,
+            Title = "TEMPERATURE Tctl (°C)",
+            TitleFont = "Bahnschrift",
+            TitleFontSize = 12,
+            TitleColor = Muted,
+            TitlePosition = 0.5,
+            AxisTitleDistance = 10,
+            Font = "Cascadia Mono",
+            FontSize = 12,
+            TextColor = Text,
+            TicklineColor = AxisLine,
+            AxislineColor = AxisLine,
+            AxislineStyle = LineStyle.Solid,
+            MajorGridlineStyle = LineStyle.Solid,
+            MajorGridlineColor = Grid,
+            MinorGridlineStyle = LineStyle.Solid,
+            MinorGridlineColor = MinorGrid,
+            MajorStep = (xMax - xMin) > 25 ? 5 : 2,
+            MinorStep = 1,
+            Minimum = xMin,
+            Maximum = xMax,
+            StringFormat = "0.0",
+            IsZoomEnabled = true,
+            IsPanEnabled = true
+        };
+
+        LinearAxis yAxis = new()
+        {
+            Position = AxisPosition.Left,
+            Title = "VOLTAGE (V)",
+            TitleFont = "Bahnschrift",
+            TitleFontSize = 12,
+            TitleColor = Muted,
+            AxisTitleDistance = 10,
+            Font = "Cascadia Mono",
+            FontSize = 12,
+            TextColor = Text,
+            TicklineColor = AxisLine,
+            AxislineColor = AxisLine,
+            AxislineStyle = LineStyle.Solid,
+            MajorGridlineStyle = LineStyle.Solid,
+            MajorGridlineColor = Grid,
+            MinorGridlineStyle = LineStyle.Solid,
+            MinorGridlineColor = MinorGrid,
+            MajorStep = majorY,
+            MinorStep = majorY / 2.0,
+            Minimum = yMin,
+            Maximum = yMax,
+            StringFormat = "0.000",
+            IsZoomEnabled = true,
+            IsPanEnabled = true
+        };
+
+        model.Axes.Add(xAxis);
+        model.Axes.Add(yAxis);
+
+        List<ThermalExperimentSample> meanSamples = valid
+            .Where(s => SensorValueSanity.IsPlausibleVoltage(s.MeanCoreVoltage))
+            .ToList();
+        if (meanSamples.Count > 0)
+        {
+            LineSeries meanSeries = new()
+            {
+                Title = "ALL-CORE MEAN VID",
+                Color = Blue,
+                StrokeThickness = 2.2,
+                MarkerType = MarkerType.Circle,
+                MarkerSize = 3.8,
+                MarkerFill = Blue,
+                MarkerStroke = MarkerStrokeColor,
+                MarkerStrokeThickness = 0.8,
+                TrackerFormatString = "ALL-CORE MEAN VID\n{2:0.0} °C  ·  {4:0.000} V",
+                CanTrackerInterpolatePoints = true,
+                Tag = new ChartSeriesTag(
+                    "ALL-CORE MEAN VID",
+                    "ALL-CORE MEAN VID",
+                    Blue,
+                    2.2,
+                    3.8,
+                    XUnit: "°C",
+                    PointClocksMHz: meanSamples.Select(s => s.MeanEffectiveClockMHz).ToList())
+            };
+            foreach (ThermalExperimentSample s in meanSamples)
+            {
+                meanSeries.Points.Add(new DataPoint(s.Tctl, s.MeanCoreVoltage));
+            }
+
+            model.Series.Add(meanSeries);
+        }
+
+        List<ThermalExperimentSample> maxSamples = valid
+            .Where(s => SensorValueSanity.IsPlausibleVoltage(s.MaxCoreVoltage))
+            .ToList();
+        if (maxSamples.Count > 0)
+        {
+            LineSeries maxSeries = new()
+            {
+                Title = "MAX CORE VID",
+                Color = Yellow,
+                StrokeThickness = 1.8,
+                MarkerType = MarkerType.Circle,
+                MarkerSize = 3.4,
+                MarkerFill = Yellow,
+                MarkerStroke = MarkerStrokeColor,
+                MarkerStrokeThickness = 0.8,
+                TrackerFormatString = "MAX CORE VID\n{2:0.0} °C  ·  {4:0.000} V",
+                CanTrackerInterpolatePoints = true,
+                Tag = new ChartSeriesTag(
+                    "MAX CORE VID",
+                    "MAX CORE VID",
+                    Yellow,
+                    1.8,
+                    3.4,
+                    XUnit: "°C",
+                    PointClocksMHz: maxSamples.Select(s => s.MaxCoreClockMHz > 0 ? s.MaxCoreClockMHz : s.MeanEffectiveClockMHz).ToList())
+            };
+            foreach (ThermalExperimentSample s in maxSamples)
+            {
+                maxSeries.Points.Add(new DataPoint(s.Tctl, s.MaxCoreVoltage));
+            }
+
+            model.Series.Add(maxSeries);
+        }
+
+        List<ThermalExperimentSample> vddcrSamples = valid
+            .Where(s => SensorValueSanity.IsPlausibleVoltage(s.VddcrVdd))
+            .ToList();
+        if (vddcrSamples.Count > 0)
+        {
+            LineSeries vddcrSeries = new()
+            {
+                Title = "CPU VDDCR_VDD",
+                Color = Muted,
+                StrokeThickness = 1.4,
+                LineStyle = LineStyle.Dash,
+                MarkerType = MarkerType.Circle,
+                MarkerSize = 2.8,
+                MarkerFill = Muted,
+                MarkerStroke = OxyColors.Transparent,
+                MarkerStrokeThickness = 0,
+                TrackerFormatString = "CPU VDDCR_VDD\n{2:0.0} °C  ·  {4:0.000} V",
+                CanTrackerInterpolatePoints = true,
+                Tag = new ChartSeriesTag(
+                    "CPU VDDCR_VDD",
+                    "CPU VDDCR_VDD",
+                    Muted,
+                    1.4,
+                    2.8,
+                    XUnit: "°C",
+                    PointClocksMHz: vddcrSamples.Select(s => s.MeanEffectiveClockMHz).ToList())
+            };
+            foreach (ThermalExperimentSample s in vddcrSamples)
+            {
+                vddcrSeries.Points.Add(new DataPoint(s.Tctl, s.VddcrVdd));
+            }
+
+            model.Series.Add(vddcrSeries);
+        }
+
+        if (heatValid.Count > 0)
+        {
+            OxyColor heatColor = OxyColor.FromAColor(160, CorePalette[5 % CorePalette.Length]);
+            LineSeries heatSeries = new()
+            {
+                Title = "HEAT PHASE MEAN VID",
+                Color = heatColor,
+                StrokeThickness = 1.5,
+                LineStyle = LineStyle.Dot,
+                MarkerType = MarkerType.Circle,
+                MarkerSize = 2.6,
+                MarkerFill = heatColor,
+                MarkerStroke = OxyColors.Transparent,
+                MarkerStrokeThickness = 0,
+                TrackerFormatString = "HEAT PHASE MEAN VID\n{2:0.0} °C  ·  {4:0.000} V",
+                CanTrackerInterpolatePoints = true,
+                Tag = new ChartSeriesTag(
+                    "HEAT PHASE MEAN VID",
+                    "HEAT PHASE MEAN VID",
+                    heatColor,
+                    1.5,
+                    2.6,
+                    XUnit: "°C",
+                    PointClocksMHz: heatValid.Select(s => s.MeanEffectiveClockMHz).ToList())
+            };
+            foreach (ThermalExperimentSample s in heatValid)
+            {
+                heatSeries.Points.Add(new DataPoint(s.Tctl, s.MeanCoreVoltage));
+            }
+
+            model.Series.Add(heatSeries);
+        }
+
+        return model;
+    }
+
+    private static List<ThermalExperimentSample> FilterStableClockSamples(List<ThermalExperimentSample> samples)
+    {
+        double[] clocks = samples
+            .Select(s => s.MeanEffectiveClockMHz)
+            .Where(SensorValueSanity.IsPlausibleClock)
+            .OrderBy(c => c)
+            .ToArray();
+        if (clocks.Length < 2)
+        {
+            return samples;
+        }
+
+        double medianClock = clocks.Length % 2 == 0
+            ? (clocks[(clocks.Length / 2) - 1] + clocks[clocks.Length / 2]) / 2.0
+            : clocks[clocks.Length / 2];
+
+        List<ThermalExperimentSample> stable = samples
+            .Where(s => SensorValueSanity.IsPlausibleClock(s.MeanEffectiveClockMHz)
+                        && Math.Abs(s.MeanEffectiveClockMHz - medianClock) <= 10.0)
+            .ToList();
+        return stable.Count >= 2 ? stable : samples;
+    }
+
     private static void AddEmptyAxes(PlotModel model, string title, string hint)
     {
         model.Axes.Add(new LinearAxis
@@ -960,11 +1289,12 @@ public static class ChartBuilder
     public static void ExportCsv(
         SweepRunResult? result,
         string path,
-        SweepRunResult? singleCore = null)
+        SweepRunResult? singleCore = null,
+        ThermalExperimentResult? thermal = null)
     {
         StringBuilder builder = new();
         builder.AppendLine("# ZenVF data export");
-        string cpuName = result?.CpuName ?? singleCore?.CpuName ?? "";
+        string cpuName = result?.CpuName ?? singleCore?.CpuName ?? thermal?.CpuName ?? "";
         int? stockFMax = result?.StockFMax ?? singleCore?.StockFMax;
         int? stockCeiling = result?.StockFMaxCeiling ?? singleCore?.StockFMaxCeiling;
         int ceilingOffset = result?.FMaxCeilingOffsetMHz ?? singleCore?.FMaxCeilingOffsetMHz ?? 0;
@@ -1062,6 +1392,28 @@ public static class ChartBuilder
             }
         }
 
+        if (thermal is { Samples.Count: > 0 } || thermal is { HeatSamples.Count: > 0 })
+        {
+            builder.AppendLine();
+            builder.AppendLine("# thermal_vt_experiment");
+            builder.AppendLine($"# TargetActualFMaxMHz,{thermal!.TargetFMax.ToString(CultureInfo.InvariantCulture)}");
+            builder.AppendLine($"# SampleProfile,{Escape(thermal.SampleProfileName)}");
+            builder.AppendLine($"# HeavyHeatProfile,{Escape(thermal.HeavyProfileName)}");
+            builder.AppendLine($"# HeatPeakTctlC,{thermal.HeatPeakTctl.ToString("0.0", CultureInfo.InvariantCulture)}");
+            builder.AppendLine($"# HeatPeakPowerW,{thermal.HeatPeakPower.ToString("0.0", CultureInfo.InvariantCulture)}");
+            if (thermal.HeatSamples.Count > 0)
+            {
+                builder.AppendLine("# thermal_vt_heat_phase");
+                AppendThermalSamplesCsv(builder, thermal.HeatSamples);
+            }
+
+            if (thermal.Samples.Count > 0)
+            {
+                builder.AppendLine("# thermal_experiment_samples");
+                AppendThermalSamplesCsv(builder, thermal.Samples);
+            }
+        }
+
         string? directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(directory))
         {
@@ -1074,7 +1426,8 @@ public static class ChartBuilder
     public static void ExportMarkdown(
         SweepRunResult? result,
         string path,
-        SweepRunResult? singleCore = null)
+        SweepRunResult? singleCore = null,
+        ThermalExperimentResult? thermal = null)
     {
         SweepRunResult? primary = result ?? singleCore;
         StringBuilder builder = new();
@@ -1104,6 +1457,14 @@ public static class ChartBuilder
                 ? $"| eCLK | {eclk * 100:0.###} MHz（×{eclk:0.00000}） |"
                 : "| eCLK | 未检测 |");
         }
+        else if (thermal is not null)
+        {
+            builder.AppendLine($"| CPU | {Md(thermal.CpuName)} |");
+            builder.AppendLine($"| CCD | {FormatCcds(thermal.Settings.SelectedCcds)} |");
+            builder.AppendLine(thermal.EclkRatio is double eclk
+                ? $"| eCLK | {eclk * 100:0.###} MHz（×{eclk:0.00000}） |"
+                : "| eCLK | 未检测 |");
+        }
         else
         {
             builder.AppendLine("| CPU | — |");
@@ -1113,9 +1474,22 @@ public static class ChartBuilder
         builder.AppendLine($"| 每核单独测试 | {FormatRunSummary(singleCore)} |");
         builder.AppendLine($"| 全核测试 FMax 恢复 | {RestoreText(result)} |");
         builder.AppendLine($"| 每核单独 FMax 恢复 | {RestoreText(singleCore)} |");
-        if (!string.IsNullOrWhiteSpace(primary?.Note))
+        if (thermal is not null)
         {
-            builder.AppendLine($"| 备注 | {Md(primary.Note)} |");
+            string thermalEnd = thermal.Finished.HasValue
+                ? thermal.Finished.Value.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                : "未完成";
+            string profileName = string.IsNullOrWhiteSpace(thermal.SampleProfileName)
+                ? LoadGenerator.DescribeProfile(thermal.SampleProfile)
+                : thermal.SampleProfileName;
+            builder.AppendLine($"| 温度实验 | {Md(profileName)} · {thermal.Samples.Count} 样本（蓄热 {thermal.HeatSamples.Count}） · {thermal.Started.ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} → {thermalEnd} |");
+            builder.AppendLine($"| 温度实验 FMax 恢复 | {(thermal.RestoreSucceeded switch { true => "成功", false => "失败", null => "未记录" })} |");
+        }
+
+        string? summaryNote = !string.IsNullOrWhiteSpace(primary?.Note) ? primary!.Note : thermal?.Note;
+        if (!string.IsNullOrWhiteSpace(summaryNote))
+        {
+            builder.AppendLine($"| 备注 | {Md(summaryNote)} |");
         }
 
         builder.AppendLine();
@@ -1127,6 +1501,11 @@ public static class ChartBuilder
         if (singleCore is not null)
         {
             AppendSingleCoreMarkdown(builder, singleCore);
+        }
+
+        if (thermal is { Samples.Count: > 0 } || thermal is { HeatSamples.Count: > 0 })
+        {
+            AppendThermalMarkdown(builder, thermal);
         }
 
         builder.AppendLine("## 说明");
@@ -1247,6 +1626,52 @@ public static class ChartBuilder
         }
 
         builder.AppendLine();
+    }
+
+    private static void AppendThermalMarkdown(StringBuilder builder, ThermalExperimentResult thermal)
+    {
+        string profileName = string.IsNullOrWhiteSpace(thermal.SampleProfileName)
+            ? LoadGenerator.DescribeProfile(thermal.SampleProfile)
+            : thermal.SampleProfileName;
+        ThermalExperimentSummary summary = thermal.BuildSummary();
+        ThermalClockFit clockFit = thermal.ComputeClockFit();
+
+        builder.AppendLine("## 实验 · 温度");
+        builder.AppendLine();
+        builder.AppendLine("| 项目 | 值 |");
+        builder.AppendLine("| --- | --- |");
+        builder.AppendLine($"| 采样指令集 | {Md(profileName)} |");
+        builder.AppendLine($"| 锁定目标频率 | {thermal.TargetFMax} MHz（实测有效 {thermal.EffectiveFMax} MHz / SMU 上限 {thermal.EffectiveFMaxCeiling} MHz） |");
+        builder.AppendLine($"| 目标控温 / 蓄热峰值 | {thermal.Settings.TargetHeatTempC} °C / {FormatTemperature(thermal.HeatPeakTctl)} °C（{FormatPower(thermal.HeatPeakPower)} W） |");
+        if (summary.SampleCount > 0)
+        {
+            double deltaMv = (summary.HighTempMeanV - summary.LowTempMeanV) * 1000.0;
+            builder.AppendLine($"| 采样温区 / 中位频率 | {summary.MinTempC:0.0}–{summary.MaxTempC:0.0} °C（Δ{summary.DeltaTempC:0.0} °C） / {summary.MedianClockMHz:0.0} MHz（{summary.MinClockMHz:0.0}–{summary.MaxClockMHz:0.0} MHz） |");
+            builder.AppendLine($"| V-T 线性拟合 | {summary.MeanVoltageFit.SlopeMvPer10C:+0.0;-0.0;0.0} mV / 10°C（R²={summary.MeanVoltageFit.RSquared:0.000}，高温 {summary.HighTempMeanV:0.0000} V vs 低温 {summary.LowTempMeanV:0.0000} V，差值 {deltaMv:+0.0;-0.0;0.0} mV） |");
+        }
+
+        if (clockFit.PointCount >= 2)
+        {
+            double clockDelta = clockFit.HighTempMeanClockMHz - clockFit.LowTempMeanClockMHz;
+            builder.AppendLine($"| F-T 线性拟合 | {clockFit.SlopeMHzPer10C:+0.0;-0.0;0.0} MHz / 10°C（R²={clockFit.RSquared:0.000}，高温 {clockFit.HighTempMeanClockMHz:0.0} MHz vs 低温 {clockFit.LowTempMeanClockMHz:0.0} MHz，差值 {clockDelta:+0.0;-0.0;0.0} MHz） |");
+        }
+
+        builder.AppendLine();
+
+        IReadOnlyList<ThermalTempBucket> buckets = thermal.BuildTemperatureBuckets(5.0);
+        if (buckets.Count > 0)
+        {
+            builder.AppendLine("### 分温区实测 (5 °C)");
+            builder.AppendLine();
+            builder.AppendLine("| 温区 (°C) | 样本数 | 均值频率 (MHz) | 均值电压 (V) | 均值功耗 (W) |");
+            builder.AppendLine("| --- | ---: | ---: | ---: | ---: |");
+            foreach (ThermalTempBucket b in buckets)
+            {
+                builder.AppendLine($"| {b.StartTempC:0}–{b.EndTempC:0} | {b.Count} | {b.MeanClockMHz:0.0} | {b.MeanVoltageV:0.0000} | {b.MeanPowerW:0.0} |");
+            }
+
+            builder.AppendLine();
+        }
     }
 
     private static void AppendCoreSummary(
@@ -1420,6 +1845,25 @@ public static class ChartBuilder
     private static OxyColor CcdColor(int ccdIndex)
     {
         return CcdPalette[Math.Abs(ccdIndex) % CcdPalette.Length];
+    }
+
+    private static void AppendThermalSamplesCsv(StringBuilder builder, IEnumerable<ThermalExperimentSample> samples)
+    {
+        builder.AppendLine("# elapsed_s,tctl_c,mean_effective_clock_mhz,max_core_clock_mhz,mean_core_vid_v,max_core_vid_v,max_core_id,vddcr_vdd_v,package_power_w,voltage_source");
+        foreach (ThermalExperimentSample sample in samples)
+        {
+            builder.AppendLine(string.Join(",",
+                sample.ElapsedSeconds.ToString("0.00", CultureInfo.InvariantCulture),
+                sample.Tctl.ToString("0.0", CultureInfo.InvariantCulture),
+                sample.MeanEffectiveClockMHz.ToString("0.0", CultureInfo.InvariantCulture),
+                sample.MaxCoreClockMHz.ToString("0.0", CultureInfo.InvariantCulture),
+                sample.MeanCoreVoltage.ToString("0.0000", CultureInfo.InvariantCulture),
+                sample.MaxCoreVoltage.ToString("0.0000", CultureInfo.InvariantCulture),
+                sample.MaxCoreDisplayId.ToString(CultureInfo.InvariantCulture),
+                sample.VddcrVdd.ToString("0.0000", CultureInfo.InvariantCulture),
+                sample.PackagePower.ToString("0.0", CultureInfo.InvariantCulture),
+                Escape(sample.VoltageSource)));
+        }
     }
 
     private static string Escape(string text) => text.Replace(",", ";").Replace("\r", " ").Replace("\n", " ");

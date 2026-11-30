@@ -326,6 +326,80 @@ public static class DemoData
         result.EclkRatio = EclkRatio;
         result.EclkSampleCount = 136;
     }
+
+    public static ThermalExperimentResult CreateThermalExperimentResult(ThermalExperimentSettings settings)
+    {
+        ThermalExperimentResult result = new()
+        {
+            CpuName = CpuName,
+            TargetFMax = settings.TargetFMax,
+            TargetFMaxCeiling = settings.TargetFMax,
+            EffectiveFMax = settings.TargetFMax,
+            EffectiveFMaxCeiling = settings.TargetFMax,
+            HeavyProfileName = "AVX-512 FP64 FMA + L1D",
+            SampleProfile = settings.SampleProfile,
+            SampleProfileName = LoadGenerator.DescribeProfile(settings.SampleProfile),
+            Settings = settings,
+            Started = DateTime.Now.AddSeconds(-46),
+            Finished = DateTime.Now,
+            RestoreSucceeded = true,
+            HeatPeakTctl = 84.6,
+            HeatPeakPower = 158.0,
+            VoltageSource = "SMU PM table",
+            Note = "演示数据 · 非实测"
+        };
+
+        double clockBase = settings.TargetFMax * EclkRatio;
+        int heatCount = 15;
+        for (int i = 0; i < heatCount; i++)
+        {
+            double frac = i / (double)(heatCount - 1);
+            double tctl = 56.0 + (28.6 * frac);
+            double meanV = 1.245 + ((tctl - 56.0) * 0.00085);
+            result.HeatSamples.Add(new ThermalExperimentSample
+            {
+                ElapsedSeconds = Math.Round(frac * settings.HeatSeconds, 2),
+                Tctl = Math.Round(tctl, 1),
+                PackagePower = Math.Round(140.0 + (18.0 * frac), 1),
+                VddcrVdd = Math.Round(meanV - 0.004, 4),
+                MaxCoreVoltage = Math.Round(meanV + 0.009, 4),
+                MeanCoreVoltage = Math.Round(meanV, 4),
+                MaxCoreDisplayId = 2,
+                MaxCoreCcdIndex = 0,
+                MeanEffectiveClockMHz = Math.Round(clockBase - 85.0, 1),
+                MaxCoreClockMHz = Math.Round(clockBase - 80.0, 1),
+                VoltageSource = "SMU PM table",
+                Timestamp = result.Started.AddSeconds(frac * settings.HeatSeconds)
+            });
+        }
+
+        int count = 40;
+        for (int i = 0; i < count; i++)
+        {
+            double frac = i / (double)(count - 1);
+            double tctl = 56.0 + (20.0 * Math.Exp(-2.2 * frac));
+            double meanV = 1.210 + ((tctl - 56.0) * 0.00082) + (Math.Sin(i * 0.7) * 0.0006);
+            double maxV = meanV + 0.0085;
+            double vddcr = meanV - 0.004;
+            result.Samples.Add(new ThermalExperimentSample
+            {
+                ElapsedSeconds = Math.Round(frac * settings.CooldownSeconds, 2),
+                Tctl = Math.Round(tctl, 1),
+                PackagePower = Math.Round(98.0 + ((tctl - 56.0) * 0.35), 1),
+                VddcrVdd = Math.Round(vddcr, 4),
+                MaxCoreVoltage = Math.Round(maxV, 4),
+                MeanCoreVoltage = Math.Round(meanV, 4),
+                MaxCoreDisplayId = 2,
+                MaxCoreCcdIndex = 0,
+                MeanEffectiveClockMHz = Math.Round(clockBase - 3.0 + (Math.Sin(i * 0.9) * 1.2), 1),
+                MaxCoreClockMHz = Math.Round(clockBase - 2.0, 1),
+                VoltageSource = "SMU PM table",
+                Timestamp = result.Started.AddSeconds(settings.HeatSeconds + (frac * settings.CooldownSeconds))
+            });
+        }
+
+        return result;
+    }
 }
 
 public sealed class DemoSensorService : ISensorService

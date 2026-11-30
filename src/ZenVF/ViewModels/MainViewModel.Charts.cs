@@ -18,6 +18,7 @@ public sealed partial class MainViewModel
     {
         RebuildCharts(_currentRun, IsDemo);
         RebuildSingleCoreChart(IsDemo);
+        RebuildThermalChart(IsDemo);
     }
 
     private void RebuildCharts(SweepRunResult? result, bool isDemo)
@@ -33,11 +34,56 @@ public sealed partial class MainViewModel
         SingleCoreLegend = ChartBuilder.BuildCoreLegend(SingleCorePlotModel);
     }
 
+    private void RebuildThermalChart(bool isDemo)
+    {
+        ThermalPlotModel = ChartBuilder.BuildThermalExperiment(_thermalRun, isDemo);
+    }
+
     private void RefreshHasResult()
     {
         HasResult = (_currentRun?.CoreVoltages.Count > 0)
-            || (_singleCoreRun?.CoreVoltages.Count > 0);
+            || (_singleCoreRun?.CoreVoltages.Count > 0)
+            || (_thermalRun?.Samples.Count > 0)
+            || (_thermalRun?.HeatSamples.Count > 0);
         OnPropertyChanged(nameof(CanShowCoreVoltages));
+    }
+
+    private void UpdateThermalSummary(ThermalExperimentResult? run)
+    {
+        if (run is null || (run.Samples.Count == 0 && run.HeatSamples.Count == 0))
+        {
+            ThermalSummaryText = "选择采样指令集与目标温度，观测频率/电压随温度的实际变化。";
+            return;
+        }
+
+        string profileLabel = string.IsNullOrWhiteSpace(run.SampleProfileName)
+            ? LoadGenerator.DescribeProfile(run.SampleProfile)
+            : run.SampleProfileName;
+
+        if (run.Samples.Count == 0 && run.HeatSamples.Count > 0)
+        {
+            ThermalExperimentSample latest = run.HeatSamples[^1];
+            ThermalSummaryText =
+                $"蓄热中 ({run.HeavyProfileName}) · 峰值 {Math.Max(run.HeatPeakTctl, latest.Tctl):0.0} °C · {Math.Max(run.HeatPeakPower, latest.PackagePower):0} W（已记录 {run.HeatSamples.Count} 样本）";
+            return;
+        }
+
+        ThermalExperimentSummary summary = run.BuildSummary();
+        if (summary.SampleCount == 0)
+        {
+            ThermalSummaryText = $"目标 {run.TargetFMax} MHz · {profileLabel} · 暂无有效样本";
+            return;
+        }
+
+        ThermalClockFit clockFit = run.ComputeClockFit();
+        string clockText = clockFit.PointCount >= 2
+            ? $" · 温差频差 {clockFit.HighTempMeanClockMHz - clockFit.LowTempMeanClockMHz:+0;-0;0} MHz"
+            : string.Empty;
+        string fitText = summary.MeanVoltageFit.PointCount >= 2
+            ? $" · V-T {summary.MeanVoltageFit.SlopeMvPer10C:+0.0;-0.0;0.0} mV/10°C（R²={summary.MeanVoltageFit.RSquared:0.00}）"
+            : string.Empty;
+        ThermalSummaryText =
+            $"{profileLabel} · {summary.MedianClockMHz:0} MHz（{summary.MinClockMHz:0}–{summary.MaxClockMHz:0}）· Tctl {summary.MinTempC:0.0}–{summary.MaxTempC:0.0} °C{clockText}{fitText}";
     }
 
     private void RefineEclkFromSweep(SweepRunResult run)

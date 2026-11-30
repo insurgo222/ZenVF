@@ -49,6 +49,7 @@ public sealed class SmuController : ISmuController, IDisposable
     private uint _pmTableVersion;
     private int _pmTableSize;
     private int _perCoreVoltageBase = -1;
+    private int _perCoreTemperatureBase = -1;
     private int _vddcrVddVoltageIndex = -1;
     private int _vddcrVddFallbackIndex = -1;
     private int _vddcrVddSecondFallbackIndex = -1;
@@ -561,6 +562,7 @@ public sealed class SmuController : ISmuController, IDisposable
                 case 0x00620205:
                     _pmTableSize = 0x994;
                     _perCoreVoltageBase = 317;
+                    _perCoreTemperatureBase = 333;
                     _vddcrVddVoltageIndex = 49;
                     _vddcrVddFallbackIndex = 19;
                     _vddcrVddSecondFallbackIndex = 18;
@@ -573,6 +575,7 @@ public sealed class SmuController : ISmuController, IDisposable
                 case 0x00621202:
                     _pmTableSize = 0x994;
                     _perCoreVoltageBase = 317;
+                    _perCoreTemperatureBase = 333;
                     _vddcrVddVoltageIndex = 49;
                     _vddcrVddFallbackIndex = 19;
                     _vddcrVddSecondFallbackIndex = 18;
@@ -584,6 +587,7 @@ public sealed class SmuController : ISmuController, IDisposable
                 default:
                     _pmTableSize = 0;
                     _perCoreVoltageBase = -1;
+                    _perCoreTemperatureBase = -1;
                     _vddcrVddVoltageIndex = -1;
                     _vddcrVddFallbackIndex = -1;
                     _vddcrVddSecondFallbackIndex = -1;
@@ -599,6 +603,7 @@ public sealed class SmuController : ISmuController, IDisposable
             _pmTableVersion = 0;
             _pmTableSize = 0;
             _perCoreVoltageBase = -1;
+            _perCoreTemperatureBase = -1;
             _vddcrVddVoltageIndex = -1;
             _vddcrVddFallbackIndex = -1;
             _vddcrVddSecondFallbackIndex = -1;
@@ -634,11 +639,31 @@ public sealed class SmuController : ISmuController, IDisposable
         out double tdcLimit,
         out double edcLimit)
     {
+        return TryReadCoreVoltages(
+            coreCount,
+            out voltages,
+            out packageVoltage,
+            out pptLimit,
+            out tdcLimit,
+            out edcLimit,
+            out _);
+    }
+
+    public bool TryReadCoreVoltages(
+        int coreCount,
+        out double[] voltages,
+        out double packageVoltage,
+        out double pptLimit,
+        out double tdcLimit,
+        out double edcLimit,
+        out double[] coreTemperatures)
+    {
         voltages = Array.Empty<double>();
         packageVoltage = 0;
         pptLimit = 0;
         tdcLimit = 0;
         edcLimit = 0;
+        coreTemperatures = Array.Empty<double>();
         int tableSize = _pmTableSize;
         int baseIndex = _perCoreVoltageBase;
         if (coreCount <= 0 || tableSize <= 0 || baseIndex < 0 || !_pawnIo.IsLoaded)
@@ -688,6 +713,7 @@ public sealed class SmuController : ISmuController, IDisposable
                     _pptLimitFallbackIndex,
                     _tdcLimitIndex,
                     _edcLimitIndex);
+                coreTemperatures = ReadPmTableCoreTemperatures(table, _perCoreTemperatureBase, coreCount);
 
                 double package = ReadPmTableVoltage(table, _vddcrVddVoltageIndex);
                 if (package <= 0)
@@ -740,6 +766,32 @@ public sealed class SmuController : ISmuController, IDisposable
         }
 
         return false;
+    }
+
+    internal static double[] ReadPmTableCoreTemperatures(float[] table, int baseIndex, int coreCount)
+    {
+        if (baseIndex < 0 || coreCount <= 0)
+        {
+            return Array.Empty<double>();
+        }
+
+        double[] temps = new double[coreCount];
+        for (int i = 0; i < coreCount; i++)
+        {
+            int idx = baseIndex + i;
+            if ((uint)idx >= (uint)table.Length)
+            {
+                continue;
+            }
+
+            double value = table[idx];
+            if (double.IsFinite(value) && value > 0.0 && value < 130.0)
+            {
+                temps[i] = value;
+            }
+        }
+
+        return temps;
     }
 
     internal static (double PptLimit, double TdcLimit, double EdcLimit) ReadPmTablePowerLimits(

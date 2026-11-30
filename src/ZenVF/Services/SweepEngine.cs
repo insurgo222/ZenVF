@@ -1017,6 +1017,628 @@ public sealed class SweepEngine
         }
     }
 
+    /// <summary>
+    /// Scheme A constant-frequency V-T experiment:
+    /// locks a single FMax setpoint, heats the die and cooler with heavy
+    /// vector load (AVX-512 / AVX2 FMA), switches live back to pure 128-bit
+    /// SSE2 without releasing C0, waits briefly for current/Vdroop settle,
+    /// then records the cooldown voltage trajectory at constant SSE2 clock.
+    /// </summary>
+    public async Task<ThermalExperimentResult> RunThermalExperimentAsync(
+        ISmuController smu,
+        ISensorService sensors,
+        CpuTopology topology,
+        CpuDescriptor cpu,
+        ThermalExperimentSettings settings,
+        Action<LogEntry> log,
+        Action<SweepProgress> progress,
+        Action<ThermalExperimentSample> sampleReady,
+        CancellationToken cancellationToken,
+        double eclkRatio = 1.0,
+        Action<ThermalExperimentSample>? heatSampleReady = null)
+    {
+        DateTime started = DateTime.Now;
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        const string prefix = "温度实验 ";
+        ThermalGuard thermal = new(cpu.AbortTemperatureC, "温度 V-T 实验");
+        uint requestedCeiling = cpu.ToCeilingFMax(settings.TargetFMax);
+        string heavyName = LoadGenerator.HeavyProfileName;
+
+        using LoadGenerator load = new();
+        uint effectiveCeiling = requestedCeiling;
+        int effectiveActual = settings.TargetFMax;
+        ThermalExperimentResult? result = null;
+
+        try
+        {
+            double effectiveTargetTemp = Math.Min(settings.TargetHeatTempC, cpu.TjMaxC - 3.0);
+            LoadProfile sampleProfile = settings.SampleProfile;
+            string sampleName = LoadGenerator.DescribeProfile(sampleProfile);
+            bool isHeavyDirect = sampleProfile is LoadProfile.Avx2Heavy or LoadProfile.Avx512Heavy;
+            bool isGameColdRamp = sampleProfile == LoadProfile.Avx2Game;
+            int intervalMs = Math.Clamp(settings.SampleIntervalMilliseconds, 100, 1000);
+
+            LogThermalPlan(log, cpu, prefix);
+            if (isHeavyDirect)
+            {
+                int rampSeconds = Math.Max(15, settings.HeatSeconds);
+                log(new LogEntry
+                {
+                    Level = LogLevel.Info,
+                    Message = $"{prefix}定频目标：实际 {settings.TargetFMax} MHz{CeilingNote(cpu)}；直跑 {sampleName} 连续升温并全程记录频率/电压（最长 {rampSeconds} s，上限 {effectiveTargetTemp:0.0} °C）。"
+                });
+            }
+            else if (isGameColdRamp)
+            {
+                log(new LogEntry
+                {
+                    Level = LogLevel.Info,
+                    Message = $"{prefix}定频目标：实际 {settings.TargetFMax} MHz{CeilingNote(cpu)}；{sampleName} 低温摸底 6 s → {heavyName} PI 恒温蓄热 {settings.HeatSeconds} s（目标 {effectiveTargetTemp:0.0} °C）→ 切回 {sampleName} 降温采样 {settings.CooldownSeconds} s。"
+                });
+            }
+            else
+            {
+                log(new LogEntry
+                {
+                    Level = LogLevel.Info,
+                    Message = $"{prefix}定频目标：实际 {settings.TargetFMax} MHz{CeilingNote(cpu)}；恒温蓄热 {settings.HeatSeconds} s（目标 {effectiveTargetTemp:0.0} °C · {heavyName} PI 占空比）→ 切回纯 128-bit SSE2 稳态等待 ≥{settings.SettleMilliseconds} ms（含锁频门控）→ 降温采样 {settings.CooldownSeconds} s。"
+                });
+            }
+
+            progress(new SweepProgress
+            {
+                StepIndex = 1,
+                StepCount = isHeavyDirect ? 1 : 2,
+                Frequency = settings.TargetFMax,
+                FrequencyCeiling = (int)requestedCeiling,
+                Stage = "锁定目标 FMax",
+                Fraction = 0.02,
+                Elapsed = stopwatch.Elapsed
+            });
+
+            (effectiveCeiling, effectiveActual) = ApplyFMaxStep(smu, cpu, settings.TargetFMax, requestedCeiling, log);
+
+            result = new ThermalExperimentResult
+            {
+                CpuName = cpu.Name,
+                TargetFMax = settings.TargetFMax,
+                TargetFMaxCeiling = (int)requestedCeiling,
+                EffectiveFMax = effectiveActual,
+                EffectiveFMaxCeiling = (int)effectiveCeiling,
+                HeavyProfileName = heavyName,
+                SampleProfile = sampleProfile,
+                SampleProfileName = sampleName,
+                Settings = settings,
+                Started = started,
+                HoldTargetTempC = effectiveTargetTemp,
+                EclkRatio = Math.Abs(NormalizeEclkRatio(eclkRatio) - 1.0) >= 0.002
+                    ? NormalizeEclkRatio(eclkRatio)
+                    : null
+            };
+
+            LoadProfile initialProfile = isHeavyDirect ? sampleProfile
+                : isGameColdRamp ? LoadProfile.Avx2Game
+                : LoadProfile.HeavyHeat;
+            foreach (string warning in load.Start(topology, settings.SelectedCcds, initialProfile))
+            {
+                log(new LogEntry { Level = LogLevel.Warning, Message = warning });
+            }
+
+            await Task.Delay(350, cancellationToken).ConfigureAwait(false);
+            if (load.ActiveThreads <= 0)
+            {
+                throw new InvalidOperationException("温度实验负载线程未能启动，已中止。");
+            }
+
+            Dictionary<string, int> sourceCounts = new(StringComparer.Ordinal);
+            void RecordSample(ThermalExperimentSample sample)
+            {
+                sourceCounts[sample.VoltageSource] = sourceCounts.GetValueOrDefault(sample.VoltageSource) + 1;
+                result.Samples.Add(sample);
+                sampleReady(sample);
+            }
+
+            if (isHeavyDirect)
+            {
+                int rampSeconds = Math.Max(15, settings.HeatSeconds);
+                double rampStopTemp = Math.Min(effectiveTargetTemp + 2.0, cpu.TjMaxC - 1.5);
+                log(new LogEntry
+                {
+                    Level = LogLevel.Info,
+                    Message = $"重负载温度扫频开始：已启动 {load.ActiveThreads} 个 {sampleName} 线程（CCD {string.Join(", ", settings.SelectedCcds.OrderBy(i => i))}，升温上限 {rampStopTemp:0.0} °C）。"
+                });
+
+                Stopwatch rampWatch = Stopwatch.StartNew();
+                while (rampWatch.Elapsed.TotalSeconds < rampSeconds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    SensorSnapshot snapshot = sensors.Sample();
+                    if (snapshot.Tctl > 0)
+                    {
+                        result.HeatPeakTctl = Math.Max(result.HeatPeakTctl, snapshot.Tctl);
+                    }
+
+                    if (snapshot.PackagePower > 0)
+                    {
+                        result.HeatPeakPower = Math.Max(result.HeatPeakPower, snapshot.PackagePower);
+                    }
+
+                    thermal.Check(snapshot.Tctl);
+
+                    double nowSeconds = rampWatch.Elapsed.TotalSeconds;
+                    if (TryBuildThermalSample(snapshot, settings, nowSeconds) is ThermalExperimentSample sample)
+                    {
+                        RecordSample(sample);
+                    }
+
+                    double rampFraction = Math.Clamp(nowSeconds / Math.Max(1, rampSeconds), 0, 1);
+                    ThermalExperimentSample? latest = result.Samples.Count > 0 ? result.Samples[^1] : null;
+                    progress(new SweepProgress
+                    {
+                        StepIndex = 1,
+                        StepCount = 1,
+                        Frequency = settings.TargetFMax,
+                        FrequencyCeiling = (int)requestedCeiling,
+                        Stage = latest is not null
+                            ? $"{sampleName} · {latest.Tctl:0.0} °C · {latest.MeanEffectiveClockMHz:0} MHz · {latest.MeanCoreVoltage:0.000} V"
+                            : $"{sampleName} · {snapshot.Tctl:0.0} °C",
+                        Fraction = 0.04 + (0.96 * rampFraction),
+                        Elapsed = stopwatch.Elapsed
+                    });
+
+                    if (nowSeconds >= 3.0 && snapshot.Tctl >= rampStopTemp)
+                    {
+                        result.HeatEndedEarlyByThermalHeadroom = snapshot.Tctl >= cpu.TjMaxC - 2.0;
+                        log(new LogEntry
+                        {
+                            Level = LogLevel.Info,
+                            Message = $"已达到设定温度上限（{snapshot.Tctl:0.0} °C / {rampStopTemp:0.0} °C），结束 {sampleName} 升温采集。"
+                        });
+                        break;
+                    }
+
+                    int remainingMs = (int)((rampSeconds - rampWatch.Elapsed.TotalSeconds) * 1000);
+                    if (remainingMs <= 0)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(Math.Clamp(remainingMs, 50, intervalMs), cancellationToken).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                if (isGameColdRamp)
+                {
+                    const int ColdRampSeconds = 6;
+                    log(new LogEntry
+                    {
+                        Level = LogLevel.Info,
+                        Message = $"低温摸底开始：已启动 {load.ActiveThreads} 个 {sampleName} 线程（CCD {string.Join(", ", settings.SelectedCcds.OrderBy(i => i))}，采集 {ColdRampSeconds} s 低温基线）。"
+                    });
+                    Stopwatch coldWatch = Stopwatch.StartNew();
+                    while (coldWatch.Elapsed.TotalSeconds < ColdRampSeconds)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        SensorSnapshot snapshot = sensors.Sample();
+                        thermal.Check(snapshot.Tctl);
+                        double nowSeconds = coldWatch.Elapsed.TotalSeconds;
+                        if (TryBuildThermalSample(snapshot, settings, nowSeconds) is ThermalExperimentSample coldSample)
+                        {
+                            RecordSample(coldSample);
+                        }
+
+                        double coldFraction = Math.Clamp(nowSeconds / ColdRampSeconds, 0, 1);
+                        ThermalExperimentSample? latest = result.Samples.Count > 0 ? result.Samples[^1] : null;
+                        progress(new SweepProgress
+                        {
+                            StepIndex = 1,
+                            StepCount = 2,
+                            Frequency = settings.TargetFMax,
+                            FrequencyCeiling = (int)requestedCeiling,
+                            Stage = latest is not null
+                                ? $"低温摸底 ({sampleName}) · {latest.Tctl:0.0} °C · {latest.MeanEffectiveClockMHz:0} MHz"
+                                : $"低温摸底 ({sampleName})",
+                            Fraction = 0.04 + (0.12 * coldFraction),
+                            Elapsed = stopwatch.Elapsed
+                        });
+
+                        int remainColdMs = (int)((ColdRampSeconds - coldWatch.Elapsed.TotalSeconds) * 1000);
+                        if (remainColdMs <= 0)
+                        {
+                            break;
+                        }
+
+                        await Task.Delay(Math.Clamp(remainColdMs, 50, intervalMs), cancellationToken).ConfigureAwait(false);
+                    }
+
+                    load.SetProfile(LoadProfile.HeavyHeat);
+                }
+
+                log(new LogEntry
+                {
+                    Level = LogLevel.Info,
+                    Message = $"恒温蓄热开始：{(isGameColdRamp ? "已切至" : "已启动")} {load.ActiveThreads} 个 {heavyName} 线程（CCD {string.Join(", ", settings.SelectedCcds.OrderBy(i => i))}，目标 {effectiveTargetTemp:0.0} °C）。"
+                });
+
+                double heatDuty = 1.0;
+                double integralError = 0.0;
+                double lastControlSeconds = 0.0;
+                double heatProgressBase = isGameColdRamp ? 0.16 : 0.04;
+                double heatProgressSpan = isGameColdRamp ? 0.30 : 0.41;
+                Stopwatch heatWatch = Stopwatch.StartNew();
+                while (heatWatch.Elapsed.TotalSeconds < settings.HeatSeconds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    SensorSnapshot snapshot = sensors.Sample();
+                    if (snapshot.Tctl > 0)
+                    {
+                        result.HeatPeakTctl = Math.Max(result.HeatPeakTctl, snapshot.Tctl);
+                    }
+
+                    if (snapshot.PackagePower > 0)
+                    {
+                        result.HeatPeakPower = Math.Max(result.HeatPeakPower, snapshot.PackagePower);
+                    }
+
+                    thermal.Check(snapshot.Tctl);
+
+                    double nowSeconds = heatWatch.Elapsed.TotalSeconds;
+                    double dtSeconds = Math.Max(0.05, nowSeconds - lastControlSeconds);
+                    lastControlSeconds = nowSeconds;
+                    heatDuty = ComputeHeatDutyStep(snapshot.Tctl, effectiveTargetTemp, heatDuty, ref integralError, dtSeconds);
+                    load.SetHeatDuty(heatDuty);
+
+                    if (TryBuildThermalSample(snapshot, settings, nowSeconds) is ThermalExperimentSample heatSample)
+                    {
+                        result.HeatSamples.Add(heatSample);
+                        heatSampleReady?.Invoke(heatSample);
+                    }
+
+                    double heatFraction = Math.Clamp(nowSeconds / Math.Max(1, settings.HeatSeconds), 0, 1);
+                    progress(new SweepProgress
+                    {
+                        StepIndex = 1,
+                        StepCount = 2,
+                        Frequency = settings.TargetFMax,
+                        FrequencyCeiling = (int)requestedCeiling,
+                        Stage = snapshot.Tctl > 0
+                            ? $"恒温蓄热 ({heavyName} {heatDuty * 100:0}% · 目标 {effectiveTargetTemp:0.0}°C) · {snapshot.Tctl:0.0} °C · {snapshot.PackagePower:0} W"
+                            : $"恒温蓄热 ({heavyName} {heatDuty * 100:0}%)",
+                        Fraction = heatProgressBase + (heatProgressSpan * heatFraction),
+                        Elapsed = stopwatch.Elapsed
+                    });
+
+                    if (nowSeconds >= 3.0 && snapshot.Tctl >= cpu.TjMaxC - 1.5)
+                    {
+                        result.HeatEndedEarlyByThermalHeadroom = true;
+                        log(new LogEntry
+                        {
+                            Level = LogLevel.Info,
+                            Message = $"蓄热已接近 Tjmax（{snapshot.Tctl:0.0} °C / {cpu.TjMaxC:0} °C），提前进入 {sampleName} 降温采样阶段。"
+                        });
+                        break;
+                    }
+
+                    int remainingMs = (int)((settings.HeatSeconds - heatWatch.Elapsed.TotalSeconds) * 1000);
+                    if (remainingMs <= 0)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(Math.Clamp(remainingMs, 50, 200), cancellationToken).ConfigureAwait(false);
+                }
+
+                List<ThermalExperimentSample> holdSamples = result.HeatSamples
+                    .Where(s => s.ElapsedSeconds >= 1.5
+                                && Math.Abs(s.Tctl - effectiveTargetTemp) <= 2.5
+                                && SensorValueSanity.IsPlausibleVoltage(s.MeanCoreVoltage))
+                    .ToList();
+                if (holdSamples.Count > 0)
+                {
+                    result.HoldSampleCount = holdSamples.Count;
+                    result.HoldMeanTempC = holdSamples.Average(s => s.Tctl);
+                    result.HoldMeanClockMHz = holdSamples.Average(s => s.MeanEffectiveClockMHz);
+                    result.HoldMeanVoltageV = holdSamples.Average(s => s.MeanCoreVoltage);
+                    result.HoldMeanPowerW = holdSamples.Average(s => s.PackagePower);
+                }
+
+                if (result.HeatSamples.Count >= 2)
+                {
+                    double heatMinT = result.HeatSamples.Min(s => s.Tctl);
+                    double heatMaxT = result.HeatSamples.Max(s => s.Tctl);
+                    double heatMedianClock = Median(result.HeatSamples.Select(s => s.MeanEffectiveClockMHz));
+                    ThermalLinearFit heatFit = ThermalExperimentResult.ComputeLinearFit(
+                        result.HeatSamples.Select(s => (s.Tctl, s.MeanCoreVoltage)));
+                    string slopeNote = heatMaxT - heatMinT >= 3.0 && heatFit.PointCount >= 2
+                        ? $"，蓄热 V-T 斜率 {heatFit.SlopeMvPer10C:+0.0;-0.0;0.0} mV / 10°C"
+                        : string.Empty;
+                    string holdNote = result.HoldSampleCount > 0
+                        ? $"，恒温段（{result.HoldSampleCount} 样本）均值 {result.HoldMeanTempC:0.0} °C / {result.HoldMeanClockMHz:0.0} MHz / {result.HoldMeanVoltageV:0.0000} V / {result.HoldMeanPowerW:0.0} W"
+                        : string.Empty;
+                    log(new LogEntry
+                    {
+                        Level = LogLevel.Info,
+                        Message = $"蓄热完成：峰值温度 {result.HeatPeakTctl:0.0} °C，峰值封装功耗 {result.HeatPeakPower:0.0} W（重负载频率中位 {heatMedianClock:0} MHz，Tctl {heatMinT:0.0}–{heatMaxT:0.0} °C{slopeNote}{holdNote}）。正在无缝切换回 {sampleName}…"
+                    });
+                }
+                else
+                {
+                    log(new LogEntry
+                    {
+                        Level = LogLevel.Info,
+                        Message = $"蓄热完成：峰值温度 {result.HeatPeakTctl:0.0} °C，峰值封装功耗 {result.HeatPeakPower:0.0} W。正在无缝切换回 {sampleName}…"
+                    });
+                }
+
+                if (sampleProfile == LoadProfile.Sse2)
+                {
+                    load.SetHeatDuty(0.0);
+                    double expectedClock = ExpectedClockMHz(settings.TargetFMax, eclkRatio);
+                    double lockFloorMHz = expectedClock - 15.0;
+                    int minSettleMs = Math.Max(0, settings.SettleMilliseconds);
+                    int maxGateMs = Math.Max(minSettleMs, 1200);
+                    progress(new SweepProgress
+                    {
+                        StepIndex = 2,
+                        StepCount = 2,
+                        Frequency = settings.TargetFMax,
+                        FrequencyCeiling = (int)requestedCeiling,
+                        Stage = $"切换纯 SSE2 · 锁频门控 (≥{lockFloorMHz:0} MHz)",
+                        Fraction = 0.47,
+                        Elapsed = stopwatch.Elapsed
+                    });
+                    Stopwatch settleWatch = Stopwatch.StartNew();
+                    if (minSettleMs > 0)
+                    {
+                        await Task.Delay(Math.Min(minSettleMs, 150), cancellationToken).ConfigureAwait(false);
+                    }
+
+                    double gateClockMHz = 0;
+                    bool gateLocked = false;
+                    ThermalExperimentSample? acceptedGateSample = null;
+                    while (settleWatch.ElapsedMilliseconds < maxGateMs)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        SensorSnapshot gateSnap = sensors.Sample();
+                        thermal.Check(gateSnap.Tctl);
+                        if (TryBuildThermalSample(gateSnap, settings, 0.0) is ThermalExperimentSample gateSample)
+                        {
+                            gateClockMHz = gateSample.MeanEffectiveClockMHz;
+                            if (settleWatch.ElapsedMilliseconds >= minSettleMs && gateClockMHz >= lockFloorMHz)
+                            {
+                                acceptedGateSample = gateSample;
+                                gateLocked = true;
+                                break;
+                            }
+                        }
+
+                        int gateDelayMs = settleWatch.ElapsedMilliseconds < minSettleMs
+                            ? Math.Clamp((int)(minSettleMs - settleWatch.ElapsedMilliseconds), 20, 80)
+                            : 20;
+                        await Task.Delay(gateDelayMs, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    log(new LogEntry
+                    {
+                        Level = gateLocked ? LogLevel.Info : LogLevel.Warning,
+                        Message = gateLocked
+                            ? $"SSE2 锁频门控通过：有效频率 {gateClockMHz:0.0} MHz（目标 {expectedClock:0.0} MHz，门限 ≥{lockFloorMHz:0.0} MHz，等待 {settleWatch.ElapsedMilliseconds} ms）。"
+                            : $"SSE2 锁频门控超时（{maxGateMs} ms）：当前有效频率 {gateClockMHz:0.0} MHz < {lockFloorMHz:0.0} MHz，继续采样并由 ±10 MHz 过滤剔除掉频段。"
+                    });
+
+                    if (acceptedGateSample is not null)
+                    {
+                        RecordSample(acceptedGateSample);
+                    }
+                }
+                else
+                {
+                    load.SetProfile(sampleProfile);
+                    int settleMs = Math.Max(0, settings.SettleMilliseconds);
+                    if (settleMs > 0)
+                    {
+                        progress(new SweepProgress
+                        {
+                            StepIndex = 2,
+                            StepCount = 2,
+                            Frequency = settings.TargetFMax,
+                            FrequencyCeiling = (int)requestedCeiling,
+                            Stage = $"切回 {sampleName} · 短暂稳态",
+                            Fraction = 0.47,
+                            Elapsed = stopwatch.Elapsed
+                        });
+                        Stopwatch settleWatch = Stopwatch.StartNew();
+                        while (settleWatch.ElapsedMilliseconds < settleMs)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            thermal.Check(sensors.Sample().Tctl);
+                            int remain = Math.Clamp((int)(settleMs - settleWatch.ElapsedMilliseconds), 50, 150);
+                            await Task.Delay(remain, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                Stopwatch cooldownWatch = Stopwatch.StartNew();
+                while (cooldownWatch.Elapsed.TotalSeconds < settings.CooldownSeconds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    SensorSnapshot snapshot = sensors.Sample();
+                    thermal.Check(snapshot.Tctl);
+
+                    if (TryBuildThermalSample(snapshot, settings, cooldownWatch.Elapsed.TotalSeconds) is ThermalExperimentSample sample)
+                    {
+                        RecordSample(sample);
+                    }
+
+                    double coolFraction = Math.Clamp(cooldownWatch.Elapsed.TotalSeconds / Math.Max(1, settings.CooldownSeconds), 0, 1);
+                    ThermalExperimentSample? latest = result.Samples.Count > 0 ? result.Samples[^1] : null;
+                    progress(new SweepProgress
+                    {
+                        StepIndex = 2,
+                        StepCount = 2,
+                        Frequency = settings.TargetFMax,
+                        FrequencyCeiling = (int)requestedCeiling,
+                        Stage = latest is not null
+                            ? $"{sampleName} 降温采样 · {latest.Tctl:0.0} °C · {latest.MeanEffectiveClockMHz:0} MHz · {latest.MeanCoreVoltage:0.000} V"
+                            : $"{sampleName} 降温采样 · {snapshot.Tctl:0.0} °C",
+                        Fraction = 0.50 + (0.50 * coolFraction),
+                        Elapsed = stopwatch.Elapsed
+                    });
+
+                    int remainingMs = (int)((settings.CooldownSeconds - cooldownWatch.Elapsed.TotalSeconds) * 1000);
+                    if (remainingMs <= 0)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(Math.Clamp(remainingMs, 50, intervalMs), cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            result.VoltageSource = ChooseVoltageSource(sourceCounts);
+            result.Finished = DateTime.Now;
+
+            ThermalExperimentSummary summary = result.BuildSummary();
+            if (summary.SampleCount > 0)
+            {
+                double deltaMv = (summary.HighTempMeanV - summary.LowTempMeanV) * 1000.0;
+                log(new LogEntry
+                {
+                    Level = LogLevel.Success,
+                    Message = $"温度实验完成（{sampleName}，{summary.SampleCount} 样本，稳定 {summary.StableClockSampleCount} 个）：有效频率中位 {summary.MedianClockMHz:0.0} MHz（范围 {summary.MinClockMHz:0.0}–{summary.MaxClockMHz:0.0} MHz），Tctl {summary.MinTempC:0.0}–{summary.MaxTempC:0.0} °C（Δ{summary.DeltaTempC:0.0} °C）。"
+                });
+                log(new LogEntry
+                {
+                    Level = LogLevel.Success,
+                    Message = $"[V-T 线性拟合] 均值电压斜率 {summary.MeanVoltageFit.SlopeMvPer10C:+0.0;-0.0;0.0} mV / 10°C（R²={summary.MeanVoltageFit.RSquared:0.000}），最高核斜率 {summary.MaxCoreVoltageFit.SlopeMvPer10C:+0.0;-0.0;0.0} mV / 10°C；高温端均值 {summary.HighTempMeanV:0.0000} V vs 低温端均值 {summary.LowTempMeanV:0.0000} V（差值 {deltaMv:+0.0;-0.0;0.0} mV）。"
+                });
+
+                ThermalClockFit clockFit = result.ComputeClockFit();
+                if (clockFit.PointCount >= 2)
+                {
+                    double clockDelta = clockFit.HighTempMeanClockMHz - clockFit.LowTempMeanClockMHz;
+                    log(new LogEntry
+                    {
+                        Level = LogLevel.Success,
+                        Message = $"[F-T 频率随温度] 斜率 {clockFit.SlopeMHzPer10C:+0.0;-0.0;0.0} MHz / 10°C（R²={clockFit.RSquared:0.000}），高温端均值 {clockFit.HighTempMeanClockMHz:0.0} MHz vs 低温端均值 {clockFit.LowTempMeanClockMHz:0.0} MHz（差值 {clockDelta:+0.0;-0.0;0.0} MHz）。"
+                    });
+                }
+
+                IReadOnlyList<ThermalTempBucket> buckets = result.BuildTemperatureBuckets(5.0);
+                if (buckets.Count > 0)
+                {
+                    string bucketText = string.Join(" ｜ ", buckets.Select(
+                        b => $"{b.StartTempC:0}–{b.EndTempC:0}°C: {b.MeanClockMHz:0} MHz / {b.MeanVoltageV:0.000} V / {b.MeanPowerW:0} W"));
+                    log(new LogEntry
+                    {
+                        Level = LogLevel.Info,
+                        Message = $"[分温区实测] {bucketText}"
+                    });
+                }
+            }
+            else
+            {
+                log(new LogEntry
+                {
+                    Level = LogLevel.Warning,
+                    Message = $"温度实验完成，但未能采集到有效 {sampleName} 样本。"
+                });
+            }
+
+            return result;
+        }
+        finally
+        {
+            load.Stop();
+            bool restored = RestoreAfterRun(smu, cpu, log);
+            if (result is not null)
+            {
+                result.RestoreSucceeded = restored;
+                result.Finished ??= DateTime.Now;
+            }
+        }
+    }
+
+    internal static double ComputeHeatDutyStep(
+        double currentTempC,
+        double targetTempC,
+        double currentDuty,
+        ref double integralError,
+        double dtSeconds)
+    {
+        if (!double.IsFinite(currentTempC) || currentTempC <= 0)
+        {
+            return Math.Clamp(currentDuty, 0.25, 1.0);
+        }
+
+        double error = targetTempC - currentTempC;
+        if (error >= 8.0)
+        {
+            integralError = 0.0;
+            return 1.0;
+        }
+
+        double dt = Math.Clamp(dtSeconds, 0.05, 1.0);
+        const double FeedforwardDuty = 0.45;
+        const double Kp = 0.085;
+        const double Ki = 0.025;
+
+        double rawBeforeI = FeedforwardDuty + (Kp * error);
+        double candidateIntegral = Math.Clamp(integralError + (error * dt), -20.0, 20.0);
+        double candidateDuty = rawBeforeI + (Ki * candidateIntegral);
+        if ((candidateDuty >= 1.0 && error > 0) || (candidateDuty <= 0.0 && error < 0))
+        {
+            candidateIntegral = integralError;
+            candidateDuty = rawBeforeI + (Ki * integralError);
+        }
+
+        integralError = candidateIntegral;
+        return Math.Clamp(candidateDuty, 0.0, 1.0);
+    }
+
+    private static ThermalExperimentSample? TryBuildThermalSample(
+        SensorSnapshot snapshot,
+        ThermalExperimentSettings settings,
+        double elapsedSeconds)
+    {
+        if (!snapshot.HasData || snapshot.Tctl <= 0)
+        {
+            return null;
+        }
+
+        List<SensorCoreSample> selectedCores = snapshot.Cores
+            .Where(c => settings.SelectedCcds.Contains(c.CcdIndex)
+                        && SensorValueSanity.IsPlausibleClock(c.EffectiveClock)
+                        && SensorValueSanity.IsPlausibleVoltage(c.Vid))
+            .ToList();
+        if (selectedCores.Count == 0)
+        {
+            return null;
+        }
+
+        SensorCoreSample maxCore = selectedCores
+            .OrderByDescending(c => c.Vid)
+            .ThenBy(c => c.CoreId)
+            .First();
+
+        return new ThermalExperimentSample
+        {
+            ElapsedSeconds = Math.Round(elapsedSeconds, 2),
+            Tctl = snapshot.Tctl,
+            PackagePower = snapshot.PackagePower,
+            VddcrVdd = SensorValueSanity.IsPlausibleVoltage(snapshot.VddcrVdd) ? snapshot.VddcrVdd : 0,
+            MaxCoreVoltage = maxCore.Vid,
+            MeanCoreVoltage = selectedCores.Average(c => c.Vid),
+            MaxCoreDisplayId = maxCore.DisplayCoreId,
+            MaxCoreCcdIndex = maxCore.CcdIndex,
+            MeanEffectiveClockMHz = selectedCores.Average(c => c.EffectiveClock),
+            MaxCoreClockMHz = maxCore.EffectiveClock,
+            VoltageSource = snapshot.VoltageSource,
+            Timestamp = DateTime.Now
+        };
+    }
+
     private static string FormatDuration(int seconds)
     {
         if (seconds < 60)

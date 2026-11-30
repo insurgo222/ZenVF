@@ -488,7 +488,7 @@
                                 </ItemsControl>
 
                                 <TextBlock Text="停止、完成或退出时恢复原始 FMax。" Style="{StaticResource SmallMuted}"
-                                           TextWrapping="Wrap" Margin="0,6,0,0" />
+                                           TextWrapping="Wrap" Margin="0,4,0,0" />
 
                                 <Border Background="{DynamicResource WarningSoftBrush}"
                                         BorderBrush="{DynamicResource PboOnBorderBrush}" BorderThickness="1"
@@ -765,6 +765,129 @@
                                                                        Text="CCD0 · Core 0" />
                                                             <TextBlock x:Name="SingleCoreHoverDetail" Style="{StaticResource ChartHoverDetail}"
                                                                        Text="— MHz · — V" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                            </Canvas>
+                                        </Grid>
+                                    </Grid>
+                                </TabItem>
+                                <TabItem Header="实验 · 温度" Style="{StaticResource ChartTabItem}">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+
+                                        <Border Grid.Row="0" Style="{StaticResource Inset}" Margin="18,8,18,4" Padding="12,8">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0" Background="{DynamicResource AccentSoftBrush}"
+                                                            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                                                            CornerRadius="2" Padding="6,2" VerticalAlignment="Center">
+                                                        <TextBlock Text="实验功能" FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource AccentBrush}" />
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1" Text="{Binding ThermalProfileDescription}"
+                                                               Style="{StaticResource SmallMuted}" TextWrapping="Wrap"
+                                                               Margin="8,0,12,0" VerticalAlignment="Center" />
+                                                    <Button Grid.Column="2" Style="{StaticResource SecondaryButton}"
+                                                            Height="32" Padding="14,0" VerticalAlignment="Center"
+                                                            Command="{Binding ThermalExperimentCommand}"
+                                                            IsEnabled="{Binding CanStartThermalExperiment}"
+                                                            ToolTip="按下方指令集与参数执行温度实验，鼠标悬停曲线点可查看实时有效频率。">
+                                                        <TextBlock Text="{Binding ThermalButtonText}" VerticalAlignment="Center" />
+                                                    </Button>
+                                                </Grid>
+
+                                                <WrapPanel Margin="0,8,0,0">
+                                                    <StackPanel Orientation="Horizontal" Margin="0,0,14,4" VerticalAlignment="Bottom">
+                                                        <RadioButton GroupName="ThermalProfileGroup"
+                                                                     Style="{StaticResource ThemeModeRadio}"
+                                                                     Margin="0,0,6,0"
+                                                                     IsChecked="{Binding IsThermalProfileSse2}"
+                                                                     ToolTip="蓄热后切回纯 128-bit SSE2，测试轻电流负载的同频温度-电压关系。">
+                                                            <TextBlock Text="SSE2 轻载" FontSize="11.5" VerticalAlignment="Center" />
+                                                        </RadioButton>
+                                                        <RadioButton GroupName="ThermalProfileGroup"
+                                                                     Style="{StaticResource ThemeModeRadio}"
+                                                                     Margin="0,0,6,0"
+                                                                     IsChecked="{Binding IsThermalProfileAvx2Game}"
+                                                                     ToolTip="模拟现代游戏常见的 AVX2 FP32 + 整数 + L2 混合负载，观测 50–90 °C 频率变化。">
+                                                            <TextBlock Text="AVX2 游戏" FontSize="11.5" VerticalAlignment="Center" />
+                                                        </RadioButton>
+                                                        <RadioButton GroupName="ThermalProfileGroup"
+                                                                     Style="{StaticResource ThemeModeRadio}"
+                                                                     Margin="0,0,6,0"
+                                                                     IsChecked="{Binding IsThermalProfileAvx2Heavy}"
+                                                                     ToolTip="纯 256-bit AVX2 FP64 FMA + L1D 重负载连续升温，观测何温度开始掉频。">
+                                                            <TextBlock Text="AVX2 重载" FontSize="11.5" VerticalAlignment="Center" />
+                                                        </RadioButton>
+                                                        <RadioButton GroupName="ThermalProfileGroup"
+                                                                     Style="{StaticResource ThemeModeRadio}"
+                                                                     IsChecked="{Binding IsThermalProfileAvx512Heavy}"
+                                                                     ToolTip="纯 512-bit AVX-512 FP64 FMA + L1D 极限负载连续升温。">
+                                                            <TextBlock Text="AVX-512 重载" FontSize="11.5" VerticalAlignment="Center" />
+                                                        </RadioButton>
+                                                    </StackPanel>
+
+                                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                        <StackPanel Width="68" Margin="0,0,8,0"
+                                                                    ToolTip="温度实验锁定的目标频率上限（与左侧起始频率同步）。">
+                                                            <TextBlock Style="{StaticResource FieldLabel}" Text="定频 MHz" />
+                                                            <TextBox Style="{StaticResource NumericTextBox}"
+                                                                     Text="{Binding StartFMaxText, UpdateSourceTrigger=PropertyChanged}" />
+                                                        </StackPanel>
+                                                        <StackPanel Width="56" Margin="0,0,8,0"
+                                                                    ToolTip="恒温蓄热或直接升温的目标 Tctl 温度（50–92 °C）；默认 90 °C。">
+                                                            <TextBlock Style="{StaticResource FieldLabel}" Text="目标 °C" />
+                                                            <TextBox Style="{StaticResource NumericTextBox}"
+                                                                     Text="{Binding ThermalTargetTempText, UpdateSourceTrigger=PropertyChanged}" />
+                                                        </StackPanel>
+                                                        <StackPanel Width="56" Margin="0,0,8,0"
+                                                                    ToolTip="重负载蓄热或直接升温采样时长；默认 20 秒。">
+                                                            <TextBlock Style="{StaticResource FieldLabel}" Text="蓄热 秒" />
+                                                            <TextBox Style="{StaticResource NumericTextBox}"
+                                                                     Text="{Binding ThermalHeatSecondsText, UpdateSourceTrigger=PropertyChanged}" />
+                                                        </StackPanel>
+                                                        <StackPanel Width="56"
+                                                                    ToolTip="切回指定指令集后连续记录降温轨迹的时长；默认 25 秒。">
+                                                            <TextBlock Style="{StaticResource FieldLabel}" Text="降温 秒" />
+                                                            <TextBox Style="{StaticResource NumericTextBox}"
+                                                                     Text="{Binding ThermalCooldownSecondsText, UpdateSourceTrigger=PropertyChanged}" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <TextBlock Grid.Row="1" Margin="18,4,18,4"
+                                                   Text="{Binding ThermalSummaryText}"
+                                                   FontSize="11.5" Foreground="{DynamicResource FaintBrush}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding ThermalSummaryText}" />
+                                        <Grid Grid.Row="2">
+                                            <oxy:PlotView x:Name="ThermalPlotView"
+                                                          Model="{Binding ThermalPlotModel}" Background="Transparent"
+                                                          BorderThickness="0" Margin="2,0,8,2"
+                                                          PreviewMouseMove="ThermalPlotView_MouseMove"
+                                                          MouseLeave="ThermalPlotView_MouseLeave" />
+                                            <Canvas x:Name="ThermalHoverLayer" IsHitTestVisible="False" ClipToBounds="True">
+                                                <Border x:Name="ThermalHoverTip" Style="{StaticResource ChartHoverTip}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Ellipse x:Name="ThermalHoverSwatch" Width="7" Height="7"
+                                                                 VerticalAlignment="Top" Margin="0,4,8,0" Fill="#5BC0BE" />
+                                                        <StackPanel>
+                                                            <TextBlock x:Name="ThermalHoverTitle" Style="{StaticResource ChartHoverTitle}"
+                                                                       Text="ALL-CORE MEAN VID" />
+                                                            <TextBlock x:Name="ThermalHoverDetail" Style="{StaticResource ChartHoverDetail}"
+                                                                       Text="— °C · — V" />
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Border>

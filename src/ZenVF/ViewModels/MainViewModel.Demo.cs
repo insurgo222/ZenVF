@@ -58,11 +58,21 @@ public sealed partial class MainViewModel
 
         _currentRun = DemoData.CreateRunResult();
         _singleCoreRun = DemoData.CreateSingleCoreSweepResult(settings, _topology);
+        _thermalRun = DemoData.CreateThermalExperimentResult(new ThermalExperimentSettings
+        {
+            TargetFMax = settings.StartFMax,
+            HeatSeconds = 20,
+            CooldownSeconds = 25,
+            SelectedCcds = new HashSet<int>(settings.SelectedCcds)
+        });
         ApplyEclk(_currentRun.IsEclkDetected ? _currentRun : _singleCoreRun);
         HasResult = _currentRun.CoreVoltages.Count > 0
-            || _singleCoreRun.CoreVoltages.Count > 0;
+            || _singleCoreRun.CoreVoltages.Count > 0
+            || _thermalRun.Samples.Count > 0;
         RebuildCharts(_currentRun, true);
         RebuildSingleCoreChart(true);
+        RebuildThermalChart(true);
+        UpdateThermalSummary(_thermalRun);
         UpdateChartSubtitle(_currentRun);
         RangeHintText = "可测 4300–5900 MHz · 默认 5900→4300";
         StatusText = "演示模式 · 不会修改硬件";
@@ -71,7 +81,87 @@ public sealed partial class MainViewModel
         Log(LogLevel.Warning, "DEMO 模式：不会修改硬件，也不会启动真实负载。");
         Log(LogLevel.Info, "已载入 9950X3D 演示 V/F 曲线（每档每 CCD 最高电压核心）。");
         Log(LogLevel.Info, $"已载入单核演示扫描（{_singleCoreRun.CoreVoltages.Count} 档 × {_singleCoreRun.CoreVoltages.Sum(f => f.Cores.Count)} 个核心样本）。");
-        Log(LogLevel.Info, "最高频率接管：已打开（演示）。");
+        Log(LogLevel.Success, "演示曲线已加载：全核、单核与“实验 · 温度”示例均可直接交互查看。");
+    }
+
+    private async Task RunDemoThermalExperimentAsync(ThermalExperimentSettings settings)
+    {
+        _runPlannedSeconds = 0;
+        IsRunning = true;
+        ProgressPercent = 0;
+        ProgressTimeText = "预计剩余 --:--";
+        _cts = new CancellationTokenSource();
+        ThermalExperimentResult fullDemo = DemoData.CreateThermalExperimentResult(settings);
+        _thermalRun = new ThermalExperimentResult
+        {
+            CpuName = fullDemo.CpuName,
+            TargetFMax = fullDemo.TargetFMax,
+            TargetFMaxCeiling = fullDemo.TargetFMaxCeiling,
+            EffectiveFMax = fullDemo.EffectiveFMax,
+            EffectiveFMaxCeiling = fullDemo.EffectiveFMaxCeiling,
+            HeavyProfileName = fullDemo.HeavyProfileName,
+            SampleProfile = fullDemo.SampleProfile,
+            SampleProfileName = fullDemo.SampleProfileName,
+            Settings = settings,
+            Started = DateTime.Now,
+            RestoreSucceeded = true,
+            EclkRatio = fullDemo.EclkRatio,
+            VoltageSource = fullDemo.VoltageSource,
+            HeatPeakTctl = fullDemo.HeatPeakTctl,
+            HeatPeakPower = fullDemo.HeatPeakPower,
+            Note = fullDemo.Note
+        };
+        RebuildThermalChart(true);
+        UpdateThermalSummary(_thermalRun);
+        ThermalExperimentStarted?.Invoke(this, EventArgs.Empty);
+        StatusText = $"演示温度实验中 · {fullDemo.SampleProfileName}";
+        StageText = $"DEMO · 蓄热 ({fullDemo.HeavyProfileName})";
+        Log(LogLevel.Info, $"DEMO 温度实验开始：{fullDemo.SampleProfileName}，目标 {settings.TargetFMax} MHz，蓄热 {settings.HeatSeconds} s → 降温采样 {settings.CooldownSeconds} s，不写入硬件。");
+
+        try
+        {
+            for (int i = 0; i < fullDemo.HeatSamples.Count; i++)
+            {
+                _cts.Token.ThrowIfCancellationRequested();
+                _thermalRun.HeatSamples.Add(fullDemo.HeatSamples[i]);
+                RefreshHasResult();
+                RebuildThermalChart(true);
+                UpdateThermalSummary(_thermalRun);
+                ProgressPercent = (int)Math.Round(((i + 1) / (double)Math.Max(1, fullDemo.HeatSamples.Count)) * 45.0);
+                await Task.Delay(45, _cts.Token);
+            }
+
+            StageText = $"DEMO · 切回 {fullDemo.SampleProfileName} 降温采样";
+            for (int i = 0; i < fullDemo.Samples.Count; i++)
+            {
+                _cts.Token.ThrowIfCancellationRequested();
+                _thermalRun.Samples.Add(fullDemo.Samples[i]);
+                RefreshHasResult();
+                RebuildThermalChart(true);
+                UpdateThermalSummary(_thermalRun);
+                ProgressPercent = 45 + (int)Math.Round(((i + 1) / (double)fullDemo.Samples.Count) * 55.0);
+                await Task.Delay(35, _cts.Token);
+            }
+
+            _thermalRun.Finished = DateTime.Now;
+            ProgressPercent = 100;
+            StatusText = "演示温度实验完成 · 未写入硬件";
+            StageText = $"DEMO · {_thermalRun.Samples.Count} 个降温样本";
+            ProgressTimeText = $"总用时 {FormatClock((_thermalRun.Finished ?? DateTime.Now) - _thermalRun.Started)}";
+            Log(LogLevel.Success, "DEMO 温度实验完成。可查看“实验 · 温度”图表。");
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText = "演示温度实验已停止";
+            ProgressTimeText = "已停止";
+            Log(LogLevel.Warning, "温度实验已由用户停止。");
+        }
+        finally
+        {
+            IsRunning = false;
+            _cts?.Dispose();
+            _cts = null;
+        }
     }
 
     private async Task RunDemoSingleCoreSweepAsync(SweepSettings settings)
