@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -316,73 +317,6 @@ public sealed class LoadGenerator : IDisposable
 
     private static void RunDynamicLoop(RunState state)
     {
-        Vector128<float> factor128 = Vector128.Create(0.99999988f);
-        Vector128<float> bias128 = Vector128.Create(0.00000012f);
-        Vector128<float> s0 = Vector128.Create(1.01f, 1.02f, 1.03f, 1.04f);
-        Vector128<float> s1 = Vector128.Create(1.05f, 1.06f, 1.07f, 1.08f);
-        Vector128<float> s2 = Vector128.Create(1.09f, 1.10f, 1.11f, 1.12f);
-        Vector128<float> s3 = Vector128.Create(1.13f, 1.14f, 1.15f, 1.16f);
-        Vector128<float> s4 = Vector128.Create(1.17f, 1.18f, 1.19f, 1.20f);
-        Vector128<float> s5 = Vector128.Create(1.21f, 1.22f, 1.23f, 1.24f);
-        Vector128<float> s6 = Vector128.Create(1.25f, 1.26f, 1.27f, 1.28f);
-        Vector128<float> s7 = Vector128.Create(1.29f, 1.30f, 1.31f, 1.32f);
-        Vector128<float> s8 = Vector128.Create(1.33f, 1.34f, 1.35f, 1.36f);
-        Vector128<float> s9 = Vector128.Create(1.37f, 1.38f, 1.39f, 1.40f);
-        Vector128<float> s10 = Vector128.Create(1.41f, 1.42f, 1.43f, 1.44f);
-        Vector128<float> s11 = Vector128.Create(1.45f, 1.46f, 1.47f, 1.48f);
-
-        Vector512<double> alpha512 = Vector512.Create(
-            1.6180339887498949,
-            1.4142135623730951,
-            1.7320508075688772,
-            1.2720196495140690,
-            1.5436890126920760,
-            1.3247179572447460,
-            1.6817928305074290,
-            1.4832396974191326);
-        Vector512<double> negAlpha512 = Vector512.Negate(alpha512);
-        Vector512<double> damp512 = Vector512.Create(0.25);
-
-        Vector512<double> x0 = Vector512.Create(0.51, -0.73, 0.91, -1.13, 1.31, -1.49, 0.67, -0.89);
-        Vector512<double> x1 = Vector512.Create(-0.61, 0.83, -1.01, 1.19, -1.37, 1.43, -0.59, 0.97);
-        Vector512<double> x2 = Vector512.Create(0.71, -0.93, 1.07, -1.23, 1.41, -0.63, 0.79, -1.11);
-        Vector512<double> x3 = Vector512.Create(-0.81, 1.03, -1.17, 1.33, -0.57, 0.75, -0.99, 1.29);
-        Vector512<double> x4 = Vector512.Create(0.87, -1.09, 1.25, -0.53, 0.69, -0.95, 1.15, -1.45);
-        Vector512<double> x5 = Vector512.Create(-0.97, 1.21, -1.39, 0.55, -0.77, 1.05, -1.27, 1.47);
-        Vector512<double> x6 = Vector512.Create(1.13, -1.35, 0.63, -0.85, 1.09, -1.31, 0.49, -0.71);
-        Vector512<double> x7 = Vector512.Create(-1.29, 0.57, -0.83, 1.01, -1.25, 1.45, -0.65, 0.93);
-
-        Vector512<double> y0 = Vector512.Create(-0.62, 0.84, -1.02, 1.24, -1.42, 0.58, -0.76, 0.98);
-        Vector512<double> y1 = Vector512.Create(0.68, -0.92, 1.12, -1.34, 0.52, -0.74, 0.94, -1.18);
-        Vector512<double> y2 = Vector512.Create(-0.78, 1.04, -1.22, 1.44, -0.64, 0.86, -1.08, 1.28);
-        Vector512<double> y3 = Vector512.Create(0.88, -1.14, 1.32, -0.54, 0.72, -0.96, 1.16, -1.38);
-        Vector512<double> y4 = Vector512.Create(-0.96, 1.18, -1.36, 0.62, -0.82, 1.06, -1.26, 1.46);
-        Vector512<double> y5 = Vector512.Create(1.06, -1.28, 0.56, -0.78, 0.98, -1.22, 1.42, -0.66);
-        Vector512<double> y6 = Vector512.Create(-1.16, 1.38, -0.68, 0.88, -1.12, 1.34, -0.52, 0.74);
-        Vector512<double> y7 = Vector512.Create(1.26, -0.58, 0.82, -1.04, 1.24, -1.44, 0.64, -0.86);
-
-        Vector256<double> alpha256 = Vector256.Create(
-            1.6180339887498949,
-            1.4142135623730951,
-            1.7320508075688772,
-            1.2720196495140690);
-        Vector256<double> negAlpha256 = Vector256.Negate(alpha256);
-        Vector256<double> damp256 = Vector256.Create(0.25);
-
-        Vector256<double> ax0 = Vector256.Create(0.51, -0.73, 0.91, -1.13);
-        Vector256<double> ax1 = Vector256.Create(-0.61, 0.83, -1.01, 1.19);
-        Vector256<double> ax2 = Vector256.Create(0.71, -0.93, 1.07, -1.23);
-        Vector256<double> ax3 = Vector256.Create(-0.81, 1.03, -1.17, 1.33);
-        Vector256<double> ax4 = Vector256.Create(0.87, -1.09, 1.25, -0.53);
-        Vector256<double> ax5 = Vector256.Create(-0.97, 1.21, -1.39, 0.55);
-
-        Vector256<double> ay0 = Vector256.Create(-0.62, 0.84, -1.02, 1.24);
-        Vector256<double> ay1 = Vector256.Create(0.68, -0.92, 1.12, -1.34);
-        Vector256<double> ay2 = Vector256.Create(-0.78, 1.04, -1.22, 1.44);
-        Vector256<double> ay3 = Vector256.Create(0.88, -1.14, 1.32, -0.54);
-        Vector256<double> ay4 = Vector256.Create(-0.96, 1.18, -1.36, 0.62);
-        Vector256<double> ay5 = Vector256.Create(1.06, -1.28, 0.56, -0.78);
-
         double[] l1Scratch = new double[2048];
         for (int i = 0; i < l1Scratch.Length; i++)
         {
@@ -390,40 +324,17 @@ public sealed class LoadGenerator : IDisposable
             l1Scratch[i] = sign * (0.75 + ((i & 31) * 0.025));
         }
 
-        ref double l1Base = ref MemoryMarshal.GetArrayDataReference(l1Scratch);
         int scratchCursor = 0;
-
-        float[] l2GameBuf = new float[65536];
-        for (int i = 0; i < l2GameBuf.Length; i++)
-        {
-            float sign = (i & 1) == 0 ? 1.0f : -1.0f;
-            l2GameBuf[i] = sign * (0.5f + ((i & 31) * 0.02f));
-        }
-
-        ref float l2Base = ref MemoryMarshal.GetArrayDataReference(l2GameBuf);
-        int l2Cursor = 0;
-        Vector256<float> gAlpha = Vector256.Create(0.11f, -0.13f, 0.09f, -0.07f, 0.12f, -0.10f, 0.08f, -0.06f);
-        Vector256<float> gNegAlpha = Vector256.Create(-0.11f, 0.13f, -0.09f, 0.07f, -0.12f, 0.10f, -0.08f, 0.06f);
-        Vector256<float> gDamp = Vector256.Create(0.25f);
-        Vector256<float> g0 = Vector256.Create(0.51f, -0.62f, 0.73f, -0.84f, 0.45f, -0.56f, 0.67f, -0.78f);
-        Vector256<float> g1 = Vector256.Create(-0.41f, 0.52f, -0.63f, 0.74f, -0.35f, 0.46f, -0.57f, 0.68f);
-        Vector256<float> g2 = Vector256.Create(0.61f, -0.71f, 0.81f, -0.91f, 0.55f, -0.65f, 0.75f, -0.85f);
-        Vector256<float> g3 = Vector256.Create(-0.51f, 0.61f, -0.71f, 0.81f, -0.45f, 0.55f, -0.65f, 0.75f);
-        Vector256<int> gi0 = Vector256.Create(0x13572468, 0x24681357, 0x369CF147, 0x48C0159D, 0x5AD126AE, 0x6BE237BF, 0x7CF348C0, 0x10203040);
-        Vector256<int> gi1 = Vector256.Create(0x01020304, 0x05060708, 0x090A0B0C, 0x0D0E0F10, 0x11121314, 0x15161718, 0x191A1B1C, 0x1D1E1F20);
-        Vector256<int> gi2 = Vector256.Create(3, 5, 7, 11, 13, 17, 19, 23);
-        Vector256<int> gi3 = Vector256.Create(0x5A5A5A5A, 0x3C3C3C3C, 0x69696969, 0x1E1E1E1E, 0x2D2D2D2D, 0x4B4B4B4B, 0x78787878, 0x0F0F0F0F);
-
-        double scalarA = 1.01;
-        double scalarB = 1.02;
-        double scalarC = 1.03;
-        double scalarD = 1.04;
+        float[]? l3GameBuf = null;
+        int[]? gameIndexRing = null;
+        int ringCursor = 0;
 
         bool canAvx512 = Avx512F.IsSupported;
         bool canAvx2 = Avx2.IsSupported;
         bool canAvx2Fma = canAvx2 && Fma.IsSupported;
         bool canSse2 = Sse2.IsSupported;
         int dutyAccumulator = 0;
+        double sink = 0;
 
         while (state.Running)
         {
@@ -432,43 +343,26 @@ public sealed class LoadGenerator : IDisposable
             if (activeProfile == (int)LoadProfile.Avx2Game && canAvx2)
             {
                 dutyAccumulator = 0;
-                for (int i = 0; i < 128; i++)
+                if (l3GameBuf is null || gameIndexRing is null)
                 {
-                    if (canAvx2Fma)
+                    // 8 MB per thread (~128 MB on 16 threads) spans L2, 3D V-Cache L3, and DRAM.
+                    l3GameBuf = new float[2097152];
+                    for (int i = 0; i < l3GameBuf.Length; i++)
                     {
-                        g0 = Fma.MultiplyAdd(g1, gAlpha, g0);
-                        g2 = Fma.MultiplyAdd(g3, gAlpha, g2);
-                        g1 = Fma.MultiplyAdd(g0, gNegAlpha, g1);
-                        g3 = Fma.MultiplyAdd(g2, gNegAlpha, g3);
-                    }
-                    else
-                    {
-                        g0 = Avx.Add(Avx.Multiply(g1, gAlpha), g0);
-                        g2 = Avx.Add(Avx.Multiply(g3, gAlpha), g2);
-                        g1 = Avx.Add(Avx.Multiply(g0, gNegAlpha), g1);
-                        g3 = Avx.Add(Avx.Multiply(g2, gNegAlpha), g3);
+                        float sign = (i & 1) == 0 ? 1.0f : -1.0f;
+                        l3GameBuf[i] = sign * (0.5f + ((i & 31) * 0.02f));
                     }
 
-                    gi0 = Avx2.Add(Avx2.Xor(gi0, gi1), gi2);
-                    gi1 = Avx2.Xor(Avx2.ShiftLeftLogical(gi1, 1), Avx2.MultiplyLow(gi0, gi2));
-                    gi3 = Avx2.Add(gi3, gi1);
-
-                    Vector256<float> lm0 = Vector256.LoadUnsafe(ref l2Base, (nuint)l2Cursor);
-                    Vector256<float> lm1 = Vector256.LoadUnsafe(ref l2Base, (nuint)((l2Cursor + 8) & 65528));
-                    Vector256<float> mix = Avx.Add(Avx.Multiply(Avx.Add(lm0, lm1), gDamp), g0);
-                    Vector256.StoreUnsafe(mix, ref l2Base, (nuint)(l2Cursor ^ 32768));
-                    l2Cursor = (l2Cursor + 64) & 65528;
+                    gameIndexRing = new int[4096];
+                    uint rng = 0x9E3779B9u;
+                    for (int i = 0; i < gameIndexRing.Length; i++)
+                    {
+                        rng = (rng * 1664525u) + 1013904223u;
+                        gameIndexRing[i] = (int)((rng >> 10) & 0x1FFFF8u);
+                    }
                 }
 
-                float probe = g0.ToScalar();
-                if (!float.IsFinite(probe) || MathF.Abs(probe) > 100f)
-                {
-                    g0 = Vector256.Create(0.51f, -0.62f, 0.73f, -0.84f, 0.45f, -0.56f, 0.67f, -0.78f);
-                    g1 = Vector256.Create(-0.41f, 0.52f, -0.63f, 0.74f, -0.35f, 0.46f, -0.57f, 0.68f);
-                    g2 = Vector256.Create(0.61f, -0.71f, 0.81f, -0.91f, 0.55f, -0.65f, 0.75f, -0.85f);
-                    g3 = Vector256.Create(-0.51f, 0.61f, -0.71f, 0.81f, -0.45f, 0.55f, -0.65f, 0.75f);
-                }
-
+                sink += RunAvx2GameSlice(l3GameBuf, gameIndexRing, ref ringCursor);
                 continue;
             }
 
@@ -532,97 +426,11 @@ public sealed class LoadGenerator : IDisposable
             {
                 if (preferAvx512)
                 {
-                    for (int i = 0; i < heavyIters; i++)
-                    {
-                        x0 = Avx512F.FusedMultiplyAdd(y0, alpha512, x0);
-                        x1 = Avx512F.FusedMultiplyAdd(y1, alpha512, x1);
-                        x2 = Avx512F.FusedMultiplyAdd(y2, alpha512, x2);
-                        x3 = Avx512F.FusedMultiplyAdd(y3, alpha512, x3);
-                        x4 = Avx512F.FusedMultiplyAdd(y4, alpha512, x4);
-                        x5 = Avx512F.FusedMultiplyAdd(y5, alpha512, x5);
-                        x6 = Avx512F.FusedMultiplyAdd(y6, alpha512, x6);
-                        x7 = Avx512F.FusedMultiplyAdd(y7, alpha512, x7);
-
-                        y0 = Avx512F.FusedMultiplyAdd(x0, negAlpha512, y0);
-                        y1 = Avx512F.FusedMultiplyAdd(x1, negAlpha512, y1);
-                        y2 = Avx512F.FusedMultiplyAdd(x2, negAlpha512, y2);
-                        y3 = Avx512F.FusedMultiplyAdd(x3, negAlpha512, y3);
-                        y4 = Avx512F.FusedMultiplyAdd(x4, negAlpha512, y4);
-                        y5 = Avx512F.FusedMultiplyAdd(x5, negAlpha512, y5);
-                        y6 = Avx512F.FusedMultiplyAdd(x6, negAlpha512, y6);
-                        y7 = Avx512F.FusedMultiplyAdd(x7, negAlpha512, y7);
-
-                        Vector512<double> m0 = Vector512.LoadUnsafe(ref l1Base, (nuint)scratchCursor);
-                        Vector512<double> m1 = Vector512.LoadUnsafe(ref l1Base, (nuint)(scratchCursor + 8));
-                        Vector512<double> mix = Avx512F.FusedMultiplyAdd(m0, alpha512, m1);
-                        mix = Avx512F.FusedMultiplyAdd(mix, damp512, x0);
-                        Vector512.StoreUnsafe(mix, ref l1Base, (nuint)(scratchCursor ^ 1024));
-                        scratchCursor = (scratchCursor + 16) & 2032;
-                    }
-
-                    double probe = x0.ToScalar();
-                    if (!double.IsFinite(probe) || Math.Abs(probe) > 100.0)
-                    {
-                        x0 = Vector512.Create(0.51, -0.73, 0.91, -1.13, 1.31, -1.49, 0.67, -0.89);
-                        x1 = Vector512.Create(-0.61, 0.83, -1.01, 1.19, -1.37, 1.43, -0.59, 0.97);
-                        x2 = Vector512.Create(0.71, -0.93, 1.07, -1.23, 1.41, -0.63, 0.79, -1.11);
-                        x3 = Vector512.Create(-0.81, 1.03, -1.17, 1.33, -0.57, 0.75, -0.99, 1.29);
-                        x4 = Vector512.Create(0.87, -1.09, 1.25, -0.53, 0.69, -0.95, 1.15, -1.45);
-                        x5 = Vector512.Create(-0.97, 1.21, -1.39, 0.55, -0.77, 1.05, -1.27, 1.47);
-                        x6 = Vector512.Create(1.13, -1.35, 0.63, -0.85, 1.09, -1.31, 0.49, -0.71);
-                        x7 = Vector512.Create(-1.29, 0.57, -0.83, 1.01, -1.25, 1.45, -0.65, 0.93);
-                        y0 = Vector512.Create(-0.62, 0.84, -1.02, 1.24, -1.42, 0.58, -0.76, 0.98);
-                        y1 = Vector512.Create(0.68, -0.92, 1.12, -1.34, 0.52, -0.74, 0.94, -1.18);
-                        y2 = Vector512.Create(-0.78, 1.04, -1.22, 1.44, -0.64, 0.86, -1.08, 1.28);
-                        y3 = Vector512.Create(0.88, -1.14, 1.32, -0.54, 0.72, -0.96, 1.16, -1.38);
-                        y4 = Vector512.Create(-0.96, 1.18, -1.36, 0.62, -0.82, 1.06, -1.26, 1.46);
-                        y5 = Vector512.Create(1.06, -1.28, 0.56, -0.78, 0.98, -1.22, 1.42, -0.66);
-                        y6 = Vector512.Create(-1.16, 1.38, -0.68, 0.88, -1.12, 1.34, -0.52, 0.74);
-                        y7 = Vector512.Create(1.26, -0.58, 0.82, -1.04, 1.24, -1.44, 0.64, -0.86);
-                    }
+                    sink += RunAvx512HeavySlice(l1Scratch, ref scratchCursor, heavyIters);
                 }
                 else
                 {
-                    for (int i = 0; i < heavyIters; i++)
-                    {
-                        ax0 = Fma.MultiplyAdd(ay0, alpha256, ax0);
-                        ax1 = Fma.MultiplyAdd(ay1, alpha256, ax1);
-                        ax2 = Fma.MultiplyAdd(ay2, alpha256, ax2);
-                        ax3 = Fma.MultiplyAdd(ay3, alpha256, ax3);
-                        ax4 = Fma.MultiplyAdd(ay4, alpha256, ax4);
-                        ax5 = Fma.MultiplyAdd(ay5, alpha256, ax5);
-
-                        ay0 = Fma.MultiplyAdd(ax0, negAlpha256, ay0);
-                        ay1 = Fma.MultiplyAdd(ax1, negAlpha256, ay1);
-                        ay2 = Fma.MultiplyAdd(ax2, negAlpha256, ay2);
-                        ay3 = Fma.MultiplyAdd(ax3, negAlpha256, ay3);
-                        ay4 = Fma.MultiplyAdd(ax4, negAlpha256, ay4);
-                        ay5 = Fma.MultiplyAdd(ax5, negAlpha256, ay5);
-
-                        Vector256<double> m0 = Vector256.LoadUnsafe(ref l1Base, (nuint)scratchCursor);
-                        Vector256<double> m1 = Vector256.LoadUnsafe(ref l1Base, (nuint)(scratchCursor + 4));
-                        Vector256<double> mix = Fma.MultiplyAdd(m0, alpha256, m1);
-                        mix = Fma.MultiplyAdd(mix, damp256, ax0);
-                        Vector256.StoreUnsafe(mix, ref l1Base, (nuint)(scratchCursor ^ 1024));
-                        scratchCursor = (scratchCursor + 8) & 2040;
-                    }
-
-                    double probe = ax0.ToScalar();
-                    if (!double.IsFinite(probe) || Math.Abs(probe) > 100.0)
-                    {
-                        ax0 = Vector256.Create(0.51, -0.73, 0.91, -1.13);
-                        ax1 = Vector256.Create(-0.61, 0.83, -1.01, 1.19);
-                        ax2 = Vector256.Create(0.71, -0.93, 1.07, -1.23);
-                        ax3 = Vector256.Create(-0.81, 1.03, -1.17, 1.33);
-                        ax4 = Vector256.Create(0.87, -1.09, 1.25, -0.53);
-                        ax5 = Vector256.Create(-0.97, 1.21, -1.39, 0.55);
-                        ay0 = Vector256.Create(-0.62, 0.84, -1.02, 1.24);
-                        ay1 = Vector256.Create(0.68, -0.92, 1.12, -1.34);
-                        ay2 = Vector256.Create(-0.78, 1.04, -1.22, 1.44);
-                        ay3 = Vector256.Create(0.88, -1.14, 1.32, -0.54);
-                        ay4 = Vector256.Create(-0.96, 1.18, -1.36, 0.62);
-                        ay5 = Vector256.Create(1.06, -1.28, 0.56, -0.78);
-                    }
+                    sink += RunAvx2HeavySlice(l1Scratch, ref scratchCursor, heavyIters);
                 }
 
                 continue;
@@ -630,50 +438,295 @@ public sealed class LoadGenerator : IDisposable
 
             if (canSse2)
             {
-                for (int i = 0; i < sseIters; i++)
+                if (activeProfile == (int)LoadProfile.Sse2)
                 {
-                    s0 = Sse.Add(Sse.Multiply(s0, factor128), bias128);
-                    s1 = Sse.Add(Sse.Multiply(s1, factor128), bias128);
-                    s2 = Sse.Add(Sse.Multiply(s2, factor128), bias128);
-                    s3 = Sse.Add(Sse.Multiply(s3, factor128), bias128);
-                    s4 = Sse.Sqrt(Sse.Add(Sse.Multiply(s4, factor128), bias128));
-                    s5 = Sse.Add(Sse.Multiply(s5, factor128), bias128);
-                    s6 = Sse.Add(Sse.Multiply(s6, factor128), bias128);
-                    s7 = Sse.Add(Sse.Multiply(s7, factor128), bias128);
-                    s8 = Sse.Add(Sse.Multiply(s8, factor128), bias128);
-                    s9 = Sse.Add(Sse.Multiply(s9, factor128), bias128);
-                    s10 = Sse.Add(Sse.Multiply(s10, factor128), bias128);
-                    s11 = Sse.Sqrt(Sse.Add(Sse.Multiply(s11, factor128), bias128));
+                    sink += RunSse2Loop(state);
                 }
-
-                s0 = Sse.Add(s0, Sse.Multiply(s1, bias128));
-                s2 = Sse.Add(s2, Sse.Multiply(s3, bias128));
-                s4 = Sse.Add(s4, Sse.Multiply(s5, bias128));
-                s6 = Sse.Add(s6, Sse.Multiply(s7, bias128));
-                s8 = Sse.Add(s8, Sse.Multiply(s9, bias128));
-                s10 = Sse.Add(s10, Sse.Multiply(s11, bias128));
+                else
+                {
+                    sink += RunSse2Slice(sseIters);
+                }
             }
             else
             {
-                int scalarIters = Math.Max(256, sseIters * 8);
-                for (int i = 0; i < scalarIters; i++)
-                {
-                    scalarA = (scalarA * 0.9999999) + 0.0000001;
-                    scalarB = (scalarB * 0.9999998) + 0.0000002;
-                    scalarC = Math.Sqrt((scalarC * 0.9999999) + 0.0000001);
-                    scalarD = Math.Sqrt((scalarD * 0.9999998) + 0.0000002);
-                }
+                sink += RunScalarSlice(Math.Max(256, sseIters * 8));
             }
         }
 
-        Vector128<float> sink128 = (s0 + s1) + (s2 + s3) + (s4 + s5) + (s6 + s7) + (s8 + s9) + (s10 + s11);
-        GC.KeepAlive(sink128);
-        GC.KeepAlive(ax0);
-        GC.KeepAlive(x0);
+        GC.KeepAlive(sink);
         GC.KeepAlive(l1Scratch);
-        GC.KeepAlive(g0);
-        GC.KeepAlive(gi3);
-        GC.KeepAlive(l2GameBuf);
-        GC.KeepAlive(scalarA + scalarB + scalarC + scalarD);
+        GC.KeepAlive(l3GameBuf);
+        GC.KeepAlive(gameIndexRing);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunSse2Loop(RunState state)
+    {
+        Vector128<float> factor128 = Vector128.Create(0.99999988f);
+        Vector128<float> bias128 = Vector128.Create(0.00000012f);
+        Vector128<float> s0 = Vector128.Create(1.01f, 1.02f, 1.03f, 1.04f);
+        Vector128<float> s1 = Vector128.Create(1.05f, 1.06f, 1.07f, 1.08f);
+        Vector128<float> s2 = Vector128.Create(1.09f, 1.10f, 1.11f, 1.12f);
+        Vector128<float> s3 = Vector128.Create(1.13f, 1.14f, 1.15f, 1.16f);
+        Vector128<float> s4 = Vector128.Create(1.17f, 1.18f, 1.19f, 1.20f);
+        Vector128<float> s5 = Vector128.Create(1.21f, 1.22f, 1.23f, 1.24f);
+        Vector128<float> s6 = Vector128.Create(1.25f, 1.26f, 1.27f, 1.28f);
+        Vector128<float> s7 = Vector128.Create(1.29f, 1.30f, 1.31f, 1.32f);
+        Vector128<float> s8 = Vector128.Create(1.33f, 1.34f, 1.35f, 1.36f);
+        Vector128<float> s9 = Vector128.Create(1.37f, 1.38f, 1.39f, 1.40f);
+        Vector128<float> s10 = Vector128.Create(1.41f, 1.42f, 1.43f, 1.44f);
+        Vector128<float> s11 = Vector128.Create(1.45f, 1.46f, 1.47f, 1.48f);
+
+        while (state.Running && state.Profile == (int)LoadProfile.Sse2)
+        {
+            for (int i = 0; i < 512; i++)
+            {
+                s0 = Sse.Add(Sse.Multiply(s0, factor128), bias128);
+                s1 = Sse.Add(Sse.Multiply(s1, factor128), bias128);
+                s2 = Sse.Add(Sse.Multiply(s2, factor128), bias128);
+                s3 = Sse.Add(Sse.Multiply(s3, factor128), bias128);
+                s4 = Sse.Sqrt(Sse.Add(Sse.Multiply(s4, factor128), bias128));
+                s5 = Sse.Add(Sse.Multiply(s5, factor128), bias128);
+                s6 = Sse.Add(Sse.Multiply(s6, factor128), bias128);
+                s7 = Sse.Add(Sse.Multiply(s7, factor128), bias128);
+                s8 = Sse.Add(Sse.Multiply(s8, factor128), bias128);
+                s9 = Sse.Add(Sse.Multiply(s9, factor128), bias128);
+                s10 = Sse.Add(Sse.Multiply(s10, factor128), bias128);
+                s11 = Sse.Sqrt(Sse.Add(Sse.Multiply(s11, factor128), bias128));
+            }
+
+            s0 = Sse.Add(s0, Sse.Multiply(s1, bias128));
+            s2 = Sse.Add(s2, Sse.Multiply(s3, bias128));
+            s4 = Sse.Add(s4, Sse.Multiply(s5, bias128));
+            s6 = Sse.Add(s6, Sse.Multiply(s7, bias128));
+            s8 = Sse.Add(s8, Sse.Multiply(s9, bias128));
+            s10 = Sse.Add(s10, Sse.Multiply(s11, bias128));
+        }
+
+        Vector128<float> sum = Sse.Add(
+            Sse.Add(Sse.Add(s0, s1), Sse.Add(s2, s3)),
+            Sse.Add(Sse.Add(Sse.Add(s4, s5), Sse.Add(s6, s7)), Sse.Add(Sse.Add(s8, s9), Sse.Add(s10, s11))));
+        return sum.ToScalar();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunSse2Slice(int iters)
+    {
+        Vector128<float> factor128 = Vector128.Create(0.99999988f);
+        Vector128<float> bias128 = Vector128.Create(0.00000012f);
+        Vector128<float> s0 = Vector128.Create(1.01f, 1.02f, 1.03f, 1.04f);
+        Vector128<float> s1 = Vector128.Create(1.05f, 1.06f, 1.07f, 1.08f);
+        Vector128<float> s2 = Vector128.Create(1.09f, 1.10f, 1.11f, 1.12f);
+        Vector128<float> s3 = Vector128.Create(1.13f, 1.14f, 1.15f, 1.16f);
+        Vector128<float> s4 = Vector128.Create(1.17f, 1.18f, 1.19f, 1.20f);
+        Vector128<float> s5 = Vector128.Create(1.21f, 1.22f, 1.23f, 1.24f);
+        Vector128<float> s6 = Vector128.Create(1.25f, 1.26f, 1.27f, 1.28f);
+        Vector128<float> s7 = Vector128.Create(1.29f, 1.30f, 1.31f, 1.32f);
+        Vector128<float> s8 = Vector128.Create(1.33f, 1.34f, 1.35f, 1.36f);
+        Vector128<float> s9 = Vector128.Create(1.37f, 1.38f, 1.39f, 1.40f);
+        Vector128<float> s10 = Vector128.Create(1.41f, 1.42f, 1.43f, 1.44f);
+        Vector128<float> s11 = Vector128.Create(1.45f, 1.46f, 1.47f, 1.48f);
+
+        for (int i = 0; i < iters; i++)
+        {
+            s0 = Sse.Add(Sse.Multiply(s0, factor128), bias128);
+            s1 = Sse.Add(Sse.Multiply(s1, factor128), bias128);
+            s2 = Sse.Add(Sse.Multiply(s2, factor128), bias128);
+            s3 = Sse.Add(Sse.Multiply(s3, factor128), bias128);
+            s4 = Sse.Sqrt(Sse.Add(Sse.Multiply(s4, factor128), bias128));
+            s5 = Sse.Add(Sse.Multiply(s5, factor128), bias128);
+            s6 = Sse.Add(Sse.Multiply(s6, factor128), bias128);
+            s7 = Sse.Add(Sse.Multiply(s7, factor128), bias128);
+            s8 = Sse.Add(Sse.Multiply(s8, factor128), bias128);
+            s9 = Sse.Add(Sse.Multiply(s9, factor128), bias128);
+            s10 = Sse.Add(Sse.Multiply(s10, factor128), bias128);
+            s11 = Sse.Sqrt(Sse.Add(Sse.Multiply(s11, factor128), bias128));
+        }
+
+        Vector128<float> sum = Sse.Add(
+            Sse.Add(Sse.Add(s0, s1), Sse.Add(s2, s3)),
+            Sse.Add(Sse.Add(Sse.Add(s4, s5), Sse.Add(s6, s7)), Sse.Add(Sse.Add(s8, s9), Sse.Add(s10, s11))));
+        return sum.ToScalar();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunAvx512HeavySlice(double[] l1Scratch, ref int scratchCursor, int iters)
+    {
+        Vector512<double> alpha512 = Vector512.Create(
+            1.6180339887498949,
+            1.4142135623730951,
+            1.7320508075688772,
+            1.2720196495140690,
+            1.5436890126920760,
+            1.3247179572447460,
+            1.6817928305074290,
+            1.4832396974191326);
+        Vector512<double> negAlpha512 = Vector512.Negate(alpha512);
+        Vector512<double> damp512 = Vector512.Create(0.25);
+
+        Vector512<double> x0 = Vector512.Create(0.51, -0.73, 0.91, -1.13, 1.31, -1.49, 0.67, -0.89);
+        Vector512<double> x1 = Vector512.Create(-0.61, 0.83, -1.01, 1.19, -1.37, 1.43, -0.59, 0.97);
+        Vector512<double> x2 = Vector512.Create(0.71, -0.93, 1.07, -1.23, 1.41, -0.63, 0.79, -1.11);
+        Vector512<double> x3 = Vector512.Create(-0.81, 1.03, -1.17, 1.33, -0.57, 0.75, -0.99, 1.29);
+        Vector512<double> x4 = Vector512.Create(0.87, -1.09, 1.25, -0.53, 0.69, -0.95, 1.15, -1.45);
+        Vector512<double> x5 = Vector512.Create(-0.97, 1.21, -1.39, 0.55, -0.77, 1.05, -1.27, 1.47);
+        Vector512<double> x6 = Vector512.Create(1.13, -1.35, 0.63, -0.85, 1.09, -1.31, 0.49, -0.71);
+        Vector512<double> x7 = Vector512.Create(-1.29, 0.57, -0.83, 1.01, -1.25, 1.45, -0.65, 0.93);
+
+        Vector512<double> y0 = Vector512.Create(-0.62, 0.84, -1.02, 1.24, -1.42, 0.58, -0.76, 0.98);
+        Vector512<double> y1 = Vector512.Create(0.68, -0.92, 1.12, -1.34, 0.52, -0.74, 0.94, -1.18);
+        Vector512<double> y2 = Vector512.Create(-0.78, 1.04, -1.22, 1.44, -0.64, 0.86, -1.08, 1.28);
+        Vector512<double> y3 = Vector512.Create(0.88, -1.14, 1.32, -0.54, 0.72, -0.96, 1.16, -1.38);
+        Vector512<double> y4 = Vector512.Create(-0.96, 1.18, -1.36, 0.62, -0.82, 1.06, -1.26, 1.46);
+        Vector512<double> y5 = Vector512.Create(1.06, -1.28, 0.56, -0.78, 0.98, -1.22, 1.42, -0.66);
+        Vector512<double> y6 = Vector512.Create(-1.16, 1.38, -0.68, 0.88, -1.12, 1.34, -0.52, 0.74);
+        Vector512<double> y7 = Vector512.Create(1.26, -0.58, 0.82, -1.04, 1.24, -1.44, 0.64, -0.86);
+
+        ref double l1Base = ref MemoryMarshal.GetArrayDataReference(l1Scratch);
+        int cursor = scratchCursor & 2032;
+
+        for (int i = 0; i < iters; i++)
+        {
+            x0 = Avx512F.FusedMultiplyAdd(y0, alpha512, x0);
+            x1 = Avx512F.FusedMultiplyAdd(y1, alpha512, x1);
+            x2 = Avx512F.FusedMultiplyAdd(y2, alpha512, x2);
+            x3 = Avx512F.FusedMultiplyAdd(y3, alpha512, x3);
+            x4 = Avx512F.FusedMultiplyAdd(y4, alpha512, x4);
+            x5 = Avx512F.FusedMultiplyAdd(y5, alpha512, x5);
+            x6 = Avx512F.FusedMultiplyAdd(y6, alpha512, x6);
+            x7 = Avx512F.FusedMultiplyAdd(y7, alpha512, x7);
+
+            y0 = Avx512F.FusedMultiplyAdd(x0, negAlpha512, y0);
+            y1 = Avx512F.FusedMultiplyAdd(x1, negAlpha512, y1);
+            y2 = Avx512F.FusedMultiplyAdd(x2, negAlpha512, y2);
+            y3 = Avx512F.FusedMultiplyAdd(x3, negAlpha512, y3);
+            y4 = Avx512F.FusedMultiplyAdd(x4, negAlpha512, y4);
+            y5 = Avx512F.FusedMultiplyAdd(x5, negAlpha512, y5);
+            y6 = Avx512F.FusedMultiplyAdd(x6, negAlpha512, y6);
+            y7 = Avx512F.FusedMultiplyAdd(x7, negAlpha512, y7);
+
+            Vector512<double> m0 = Vector512.LoadUnsafe(ref l1Base, (nuint)cursor);
+            Vector512<double> m1 = Vector512.LoadUnsafe(ref l1Base, (nuint)(cursor + 8));
+            Vector512<double> mix = Avx512F.FusedMultiplyAdd(m0, alpha512, m1);
+            mix = Avx512F.FusedMultiplyAdd(mix, damp512, x0);
+            Vector512.StoreUnsafe(mix, ref l1Base, (nuint)(cursor ^ 1024));
+            cursor = (cursor + 16) & 2032;
+        }
+
+        scratchCursor = cursor;
+        double probe = x0.ToScalar();
+        return double.IsFinite(probe) ? probe : 0.0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunAvx2HeavySlice(double[] l1Scratch, ref int scratchCursor, int iters)
+    {
+        Vector256<double> alpha256 = Vector256.Create(
+            1.6180339887498949,
+            1.4142135623730951,
+            1.7320508075688772,
+            1.2720196495140690);
+        Vector256<double> negAlpha256 = Vector256.Negate(alpha256);
+        Vector256<double> damp256 = Vector256.Create(0.25);
+
+        Vector256<double> ax0 = Vector256.Create(0.51, -0.73, 0.91, -1.13);
+        Vector256<double> ax1 = Vector256.Create(-0.61, 0.83, -1.01, 1.19);
+        Vector256<double> ax2 = Vector256.Create(0.71, -0.93, 1.07, -1.23);
+        Vector256<double> ax3 = Vector256.Create(-0.81, 1.03, -1.17, 1.33);
+        Vector256<double> ax4 = Vector256.Create(0.87, -1.09, 1.25, -0.53);
+        Vector256<double> ax5 = Vector256.Create(-0.97, 1.21, -1.39, 0.55);
+
+        Vector256<double> ay0 = Vector256.Create(-0.62, 0.84, -1.02, 1.24);
+        Vector256<double> ay1 = Vector256.Create(0.68, -0.92, 1.12, -1.34);
+        Vector256<double> ay2 = Vector256.Create(-0.78, 1.04, -1.22, 1.44);
+        Vector256<double> ay3 = Vector256.Create(0.88, -1.14, 1.32, -0.54);
+        Vector256<double> ay4 = Vector256.Create(-0.96, 1.18, -1.36, 0.62);
+        Vector256<double> ay5 = Vector256.Create(1.06, -1.28, 0.56, -0.78);
+
+        ref double l1Base = ref MemoryMarshal.GetArrayDataReference(l1Scratch);
+        int cursor = scratchCursor & 2040;
+
+        for (int i = 0; i < iters; i++)
+        {
+            ax0 = Fma.MultiplyAdd(ay0, alpha256, ax0);
+            ax1 = Fma.MultiplyAdd(ay1, alpha256, ax1);
+            ax2 = Fma.MultiplyAdd(ay2, alpha256, ax2);
+            ax3 = Fma.MultiplyAdd(ay3, alpha256, ax3);
+            ax4 = Fma.MultiplyAdd(ay4, alpha256, ax4);
+            ax5 = Fma.MultiplyAdd(ay5, alpha256, ax5);
+
+            ay0 = Fma.MultiplyAdd(ax0, negAlpha256, ay0);
+            ay1 = Fma.MultiplyAdd(ax1, negAlpha256, ay1);
+            ay2 = Fma.MultiplyAdd(ax2, negAlpha256, ay2);
+            ay3 = Fma.MultiplyAdd(ax3, negAlpha256, ay3);
+            ay4 = Fma.MultiplyAdd(ax4, negAlpha256, ay4);
+            ay5 = Fma.MultiplyAdd(ax5, negAlpha256, ay5);
+
+            Vector256<double> m0 = Vector256.LoadUnsafe(ref l1Base, (nuint)cursor);
+            Vector256<double> m1 = Vector256.LoadUnsafe(ref l1Base, (nuint)(cursor + 4));
+            Vector256<double> mix = Fma.MultiplyAdd(m0, alpha256, m1);
+            mix = Fma.MultiplyAdd(mix, damp256, ax0);
+            Vector256.StoreUnsafe(mix, ref l1Base, (nuint)(cursor ^ 1024));
+            cursor = (cursor + 8) & 2040;
+        }
+
+        scratchCursor = cursor;
+        double probe = ax0.ToScalar();
+        return double.IsFinite(probe) ? probe : 0.0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunAvx2GameSlice(float[] l3GameBuf, int[] indexRing, ref int ringCursor)
+    {
+        Vector256<float> gAlpha = Vector256.Create(0.11f, -0.13f, 0.09f, -0.07f, 0.12f, -0.10f, 0.08f, -0.06f);
+        Vector256<float> gDamp = Vector256.Create(0.25f);
+        Vector256<float> g0 = Vector256.Create(0.51f, -0.62f, 0.73f, -0.84f, 0.45f, -0.56f, 0.67f, -0.78f);
+        Vector256<float> g1 = Vector256.Create(-0.41f, 0.52f, -0.63f, 0.74f, -0.35f, 0.46f, -0.57f, 0.68f);
+        Vector256<int> gi0 = Vector256.Create(0x13572468, 0x24681357, 0x369CF147, 0x48C0159D, 0x5AD126AE, 0x6BE237BF, 0x7CF348C0, 0x10203040);
+
+        ref float l3Base = ref MemoryMarshal.GetArrayDataReference(l3GameBuf);
+        ref int ringBase = ref MemoryMarshal.GetArrayDataReference(indexRing);
+        int cursor = ringCursor & 4095;
+
+        for (int i = 0; i < 256; i++)
+        {
+            int hop1 = Unsafe.Add(ref ringBase, cursor);
+            int hop2 = Unsafe.Add(ref ringBase, (cursor ^ hop1) & 4095);
+            cursor = (hop1 + hop2 + (gi0.ToScalar() & 15) + 1) & 4095;
+
+            Vector256<float> lm0 = Vector256.LoadUnsafe(ref l3Base, (nuint)hop1);
+            Vector256<float> lm1 = Vector256.LoadUnsafe(ref l3Base, (nuint)hop2);
+            Vector256<float> delta = Avx.Multiply(Avx.Add(lm0, lm1), gDamp);
+            g0 = Avx.Add(Avx.Multiply(g0, gAlpha), delta);
+
+            gi0 = Avx2.Add(gi0, Vector256.Create(hop1));
+            if ((hop2 & 63) == 0)
+            {
+                g1 = Avx.Subtract(g1, g0);
+                gi0 = Avx2.Xor(gi0, Vector256.Create(hop2));
+            }
+        }
+
+        ringCursor = cursor;
+        float probe = g0.ToScalar() + g1.ToScalar() + gi0.ToScalar();
+        return float.IsFinite(probe) ? probe : 0.0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunScalarSlice(int iters)
+    {
+        double scalarA = 1.01;
+        double scalarB = 1.02;
+        double scalarC = 1.03;
+        double scalarD = 1.04;
+        for (int i = 0; i < iters; i++)
+        {
+            scalarA = (scalarA * 0.9999999) + 0.0000001;
+            scalarB = (scalarB * 0.9999998) + 0.0000002;
+            scalarC = Math.Sqrt((scalarC * 0.9999999) + 0.0000001);
+            scalarD = Math.Sqrt((scalarD * 0.9999998) + 0.0000002);
+        }
+
+        return scalarA + scalarB + scalarC + scalarD;
     }
 }

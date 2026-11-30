@@ -639,6 +639,97 @@ public class ThermalExperimentTests
         Assert.Contains(logs, l => l.Message.Contains("[分温区实测]", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task RunThermalExperimentAvx512HeavyIgnoresIdleGhostFrameAndTracksDroop()
+    {
+        FakeSmuController smu = new(5450);
+        int tick = 0;
+        FakeSensorService sensors = new(() =>
+        {
+            tick++;
+            if (tick <= 2)
+            {
+                return new SensorSnapshot
+                {
+                    Timestamp = DateTime.Now,
+                    Tctl = 57.0,
+                    PackagePower = 31.0,
+                    VddcrVdd = 0.820,
+                    HasPerCoreVoltage = true,
+                    VoltageSource = "SMU PM table",
+                    Cores = new List<SensorCoreSample>
+                    {
+                        new()
+                        {
+                            CoreId = 1,
+                            CcdIndex = 0,
+                            EffectiveClock = 218.0,
+                            Vid = 0.824,
+                            Temperature = 55.0
+                        }
+                    }
+                };
+            }
+
+            double tctl = Math.Min(85.0, 64.0 + ((tick - 2) * 0.9));
+            double clock = 5200.0 - ((tctl - 64.0) * 1.8);
+            double vid = 1.142 - ((tctl - 64.0) * 0.0002);
+            return new SensorSnapshot
+            {
+                Timestamp = DateTime.Now,
+                Tctl = tctl,
+                PackagePower = 155.0,
+                VddcrVdd = vid - 0.004,
+                HasPerCoreVoltage = true,
+                VoltageSource = "SMU PM table",
+                Cores = new List<SensorCoreSample>
+                {
+                    new()
+                    {
+                        CoreId = 1,
+                        CcdIndex = 0,
+                        EffectiveClock = clock,
+                        Vid = vid,
+                        Temperature = tctl - 2.0
+                    }
+                }
+            };
+        });
+
+        ThermalExperimentSettings settings = new()
+        {
+            TargetFMax = 5425,
+            TargetHeatTempC = 80,
+            HeatSeconds = 15,
+            CooldownSeconds = 5,
+            SampleIntervalMilliseconds = 150,
+            SampleProfile = LoadProfile.Avx512Heavy,
+            SelectedCcds = new HashSet<int> { 0 }
+        };
+
+        SweepEngine engine = new();
+        ThermalExperimentResult result = await engine.RunThermalExperimentAsync(
+            smu,
+            sensors,
+            CreateSingleCoreTopology(),
+            Create9800X3D(),
+            settings,
+            _ => { },
+            _ => { },
+            _ => { },
+            CancellationToken.None,
+            eclkRatio: 1.0369);
+
+        Assert.True(result.RestoreSucceeded);
+        Assert.NotEmpty(result.Samples);
+
+        ThermalExperimentSummary summary = result.BuildSummary();
+        Assert.True(summary.MinClockMHz >= 5000.0, $"Expected MinClockMHz >= 5000 after ghost filter, got {summary.MinClockMHz:0.0}");
+
+        ThermalClockFit clockFit = result.ComputeClockFit();
+        Assert.True(clockFit.SlopeMHzPer10C < 0.0, $"Expected negative F-T slope, got {clockFit.SlopeMHzPer10C:0.0}");
+    }
+
     private static CpuDescriptor Create9800X3D() => new()
     {
         Name = "AMD Ryzen 7 9800X3D 8-Core Processor",

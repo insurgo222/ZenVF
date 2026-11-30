@@ -1130,6 +1130,11 @@ public sealed class SweepEngine
                 throw new InvalidOperationException("温度实验负载线程未能启动，已中止。");
             }
 
+            // Flush LibreHardwareMonitor's APERF/MPERF delta window so the first recorded
+            // sample reflects the loaded instruction set instead of an idle ghost frame.
+            thermal.Check(sensors.Sample().Tctl);
+            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+
             Dictionary<string, int> sourceCounts = new(StringComparer.Ordinal);
             void RecordSample(ThermalExperimentSample sample)
             {
@@ -1607,9 +1612,11 @@ public sealed class SweepEngine
             return null;
         }
 
+        double minActiveClockMHz = Math.Max(2000.0, settings.TargetFMax * 0.60);
         List<SensorCoreSample> selectedCores = snapshot.Cores
             .Where(c => settings.SelectedCcds.Contains(c.CcdIndex)
                         && SensorValueSanity.IsPlausibleClock(c.EffectiveClock)
+                        && c.EffectiveClock >= minActiveClockMHz
                         && SensorValueSanity.IsPlausibleVoltage(c.Vid))
             .ToList();
         if (selectedCores.Count == 0)
