@@ -112,4 +112,63 @@ public class SmuControllerSafetyTests
         Assert.False(smu.SetFMaxCeiling(5200).Success);
         Assert.False(smu.RestoreFMax().Success);
     }
+
+    [Fact]
+    public void ReadPmTablePowerLimitsHandlesDesktopAndMobileLayoutsAndRejectsInvalidValues()
+    {
+        float[] desktop = new float[64];
+        desktop[0] = 0f;
+        desktop[2] = 162f;
+        desktop[8] = 120f;
+        desktop[63] = 180f;
+
+        (double ppt, double tdc, double edc) = SmuController.ReadPmTablePowerLimits(
+            desktop,
+            pptIndex: 2,
+            pptFallbackIndex: 0,
+            tdcIndex: 8,
+            edcIndex: 63);
+
+        Assert.Equal(162, ppt);
+        Assert.Equal(120, tdc);
+        Assert.Equal(180, edc);
+
+        float[] mobile = new float[64];
+        mobile[0] = 175f;
+        mobile[2] = 162f;
+        mobile[8] = 110f;
+        mobile[63] = 190f;
+
+        (double mPpt, double mTdc, double mEdc) = SmuController.ReadPmTablePowerLimits(
+            mobile,
+            pptIndex: 0,
+            pptFallbackIndex: 2,
+            tdcIndex: 8,
+            edcIndex: 63);
+
+        Assert.Equal(175, mPpt);
+        Assert.Equal(110, mTdc);
+        Assert.Equal(190, mEdc);
+
+        mobile[0] = 0f;
+        (double fallbackPpt, _, _) = SmuController.ReadPmTablePowerLimits(
+            mobile,
+            pptIndex: 0,
+            pptFallbackIndex: 2,
+            tdcIndex: 8,
+            edcIndex: 63);
+        Assert.Equal(162, fallbackPpt);
+
+        float[] invalid = [0f, float.NaN, 9999f];
+        (double badPpt, double badTdc, double badEdc) = SmuController.ReadPmTablePowerLimits(
+            invalid,
+            pptIndex: 1,
+            pptFallbackIndex: 2,
+            tdcIndex: 0,
+            edcIndex: 63);
+
+        Assert.Equal(0, badPpt);
+        Assert.Equal(0, badTdc);
+        Assert.Equal(0, badEdc);
+    }
 }

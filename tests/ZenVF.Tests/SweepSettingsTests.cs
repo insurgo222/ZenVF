@@ -68,6 +68,18 @@ public class SweepSettingsTests
         Assert.NotNull(settings.Validate(5700, 4300));
     }
 
+    [Fact]
+    public void DefaultWarmupAndSampleAreThreeSeconds()
+    {
+        SweepSettings defaults = new();
+        SweepSettings demo = Services.DemoData.CreateSettings();
+
+        Assert.Equal(3, defaults.WarmupSeconds);
+        Assert.Equal(3, defaults.SampleSeconds);
+        Assert.Equal(3, demo.WarmupSeconds);
+        Assert.Equal(3, demo.SampleSeconds);
+    }
+
     private static SweepSettings Settings(int start, int end) => new()
     {
         StartFMax = start,

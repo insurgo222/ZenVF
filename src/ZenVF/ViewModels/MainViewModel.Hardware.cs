@@ -183,8 +183,8 @@ public sealed partial class MainViewModel
         StartFMaxText = start.ToString();
         EndFMaxText = end.ToString();
         StepText = "100";
-        WarmupText = "5";
-        SampleText = "5";
+        WarmupText = "3";
+        SampleText = "3";
         _suppressValidation = false;
 
         if (stockActual is int knownStock)
@@ -234,6 +234,7 @@ public sealed partial class MainViewModel
         IsPboArmed = false;
         OnPropertyChanged(nameof(CanTogglePbo));
         OnPropertyChanged(nameof(PboToggleHint));
+        OnPropertyChanged(nameof(ShowTakeoverPrompt));
         OnPropertyChanged(nameof(CanInstallPawnIo));
         OnPropertyChanged(nameof(CanReconnectSmu));
         OnPropertyChanged(nameof(ShowReconnectSmu));
@@ -414,6 +415,7 @@ public sealed partial class MainViewModel
         {
             IsPboArmed = !IsPboArmed;
             OnPropertyChanged(nameof(PboToggleHint));
+            OnPropertyChanged(nameof(ShowTakeoverPrompt));
             Log(LogLevel.Info, IsPboArmed ? "DEMO 最高频率接管已打开。" : "DEMO 最高频率接管已关闭。");
             return;
         }
@@ -426,8 +428,9 @@ public sealed partial class MainViewModel
 
         if (!IsPboArmed)
         {
+            SmuController smu = _smu;
             uint currentCeiling;
-            if (_smu.RestoreTarget is uint pending)
+            if (smu.RestoreTarget is uint pending)
             {
                 // A previous restore did not complete. The value on the SMU
                 // now is ZenVF's own test value, not the user's original, so
@@ -436,10 +439,16 @@ public sealed partial class MainViewModel
                 Log(LogLevel.Warning,
                     $"上次未能确认恢复原始 FMax；继续沿用写入前记录的原始值 {ActualFromCeiling(pending)} MHz（SMU 上限 {pending} MHz）。");
             }
-            else if (!_smu.TryGetFMaxCeiling(out currentCeiling))
+            else
             {
-                Log(LogLevel.Error, "无法读取当前 FMax，接管失败。");
-                return;
+                uint? read = await Task.Run(() => smu.TryGetFMaxCeiling(out uint c) ? (uint?)c : null);
+                if (read is not uint readCeiling)
+                {
+                    Log(LogLevel.Error, "无法读取当前 FMax，接管失败。");
+                    return;
+                }
+
+                currentCeiling = readCeiling;
             }
 
             _originalFMaxCeiling = currentCeiling;
@@ -450,6 +459,7 @@ public sealed partial class MainViewModel
             StatusText = "就绪 · 最高频率接管已打开";
             StageText = $"已保存原始最高频率 {currentActual} MHz";
             OnPropertyChanged(nameof(PboToggleHint));
+            OnPropertyChanged(nameof(ShowTakeoverPrompt));
             Log(LogLevel.Success,
                 $"最高频率接管已打开：原始最高频率 {currentActual} MHz（SMU 上限 {currentCeiling} MHz）。");
             await RefreshPboStatusAsync();
@@ -568,6 +578,7 @@ public sealed partial class MainViewModel
                 {
                     CurrentFMaxText = $"{currentActual} MHz";
                     OnPropertyChanged(nameof(PboToggleHint));
+                    OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 });
             }
 

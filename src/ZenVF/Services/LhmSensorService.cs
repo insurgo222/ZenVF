@@ -104,9 +104,18 @@ public sealed class LhmSensorService : ISensorService
                 bool pmCoreVoltages = false;
                 double[] pmVoltages = Array.Empty<double>();
                 double packageVoltage = 0;
+                double pmPptLimit = 0;
+                double pmTdcLimit = 0;
+                double pmEdcLimit = 0;
                 if (_smu is not null && expectedCores > 0)
                 {
-                    pmCoreVoltages = _smu.TryReadCoreVoltages(expectedCores, out pmVoltages, out packageVoltage);
+                    pmCoreVoltages = _smu.TryReadCoreVoltages(
+                        expectedCores,
+                        out pmVoltages,
+                        out packageVoltage,
+                        out pmPptLimit,
+                        out pmTdcLimit,
+                        out pmEdcLimit);
                 }
 
                 _cpu.Update();
@@ -198,16 +207,12 @@ public sealed class LhmSensorService : ISensorService
 
                     if (pmCoreVoltages)
                     {
-                        double[] valid = pmVoltages
-                            .Where(SensorValueSanity.IsPlausibleVoltage)
-                            .ToArray();
-                        double pmFallback = valid.Length > 0 ? valid.Average() : 0;
+                        bool anyValid = pmVoltages.Any(SensorValueSanity.IsPlausibleVoltage);
                         // The PM table is verified bit-identical to HWiNFO's
-                        // Core VIDs, so it is never vetoed by LHM's VID. The old
-                        // check compared the PM *average* with LHM's *maximum*
-                        // and rejected correct data whenever most cores idled
-                        // (e.g. single-core load: 1.33 V + 7 x 0.77 V).
-                        if (pmFallback > 0)
+                        // Core VIDs, so it is never vetoed by LHM's VID. Leave
+                        // missing core entries as 0 rather than inventing values
+                        // from other cores' average or LHM's SVI2 fallback.
+                        if (anyValid)
                         {
                             cores = cores.Select(c =>
                             {
@@ -217,10 +222,7 @@ public sealed class LhmSensorService : ISensorService
                                     : 0;
                                 if (!SensorValueSanity.IsPlausibleVoltage(voltage))
                                 {
-                                    // A missing core entry is better represented by
-                                    // the package average than by the known-bad LHM
-                                    // Zen 4/5 per-core VID.
-                                    voltage = pmFallback;
+                                    voltage = 0;
                                 }
 
                                 return new SensorCoreSample
@@ -248,7 +250,7 @@ public sealed class LhmSensorService : ISensorService
                     fallbackVoltage = 0;
                 }
 
-                if (fallbackVoltage > 0)
+                if (!pmTableApplied && fallbackVoltage > 0)
                 {
                     cores = cores.Select(c => c.Vid <= 0 ? new SensorCoreSample
                     {
@@ -324,9 +326,9 @@ public sealed class LhmSensorService : ISensorService
                     PackagePower = GetSensorValue(sensors, "CPU PPT")
                         ?? GetSensorValue(sensors, "Package", SensorType.Power)
                         ?? 0,
-                    PptLimit = GetSensorValue(sensors, "CPU PPT Limit") ?? 0,
-                    TdcLimit = GetSensorValue(sensors, "TDC Limit") ?? 0,
-                    EdcLimit = GetSensorValue(sensors, "EDC Limit") ?? 0,
+                    PptLimit = pmPptLimit > 0 ? pmPptLimit : (GetSensorValue(sensors, "CPU PPT Limit") ?? 0),
+                    TdcLimit = pmTdcLimit > 0 ? pmTdcLimit : (GetSensorValue(sensors, "TDC Limit") ?? 0),
+                    EdcLimit = pmEdcLimit > 0 ? pmEdcLimit : (GetSensorValue(sensors, "EDC Limit") ?? 0),
                     AverageEffectiveClock = GetSensorValue(sensors, "Cores (Average Effective)") ?? 0,
                     BusSpeedMHz = GetSensorValue(sensors, "Bus Speed") ?? 0,
                     HasPerCoreVoltage = hasPerCoreVoltage,

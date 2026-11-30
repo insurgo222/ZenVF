@@ -16,9 +16,14 @@ namespace ZenVF.Services;
 /// </summary>
 public sealed class LoadGenerator : IDisposable
 {
+    private sealed class RunState
+    {
+        public volatile bool Running = true;
+    }
+
     private readonly List<Thread> _threads = new();
     private readonly ConcurrentBag<int> _observedCpus = new();
-    private volatile bool _running;
+    private RunState? _runState;
     private int _activeThreads;
     // Bumped by Stop(). A thread only touches _activeThreads while its own
     // generation is current, so a straggler that outlives Stop()'s join
@@ -42,7 +47,8 @@ public sealed class LoadGenerator : IDisposable
     {
         Stop();
         List<string> warnings = new();
-        _running = true;
+        RunState state = new();
+        _runState = state;
         _lastError = null;
 
         HashSet<int> requested = ccdIndices.Distinct().OrderBy(i => i).ToHashSet();
@@ -72,7 +78,7 @@ public sealed class LoadGenerator : IDisposable
                 }
 
                 int generation = Volatile.Read(ref _generation);
-                Thread thread = new(() => LoadLoop(cpu, generation))
+                Thread thread = new(() => LoadLoop(cpu, generation, state))
                 {
                     IsBackground = true,
                     Name = $"ZenVF-SSE2-CCD{ccd.Index}-CPU{cpu}",
@@ -85,7 +91,8 @@ public sealed class LoadGenerator : IDisposable
 
         if (_threads.Count == 0)
         {
-            _running = false;
+            state.Running = false;
+            _runState = null;
             warnings.Add("没有启动任何 SSE2 负载线程。");
         }
 
@@ -103,7 +110,8 @@ public sealed class LoadGenerator : IDisposable
     {
         Stop();
         List<string> warnings = new();
-        _running = true;
+        RunState state = new();
+        _runState = state;
         _lastError = null;
 
         List<int> cpus = (core.LogicalProcessors ?? Array.Empty<int>())
@@ -118,7 +126,8 @@ public sealed class LoadGenerator : IDisposable
 
         if (cpus.Count == 0)
         {
-            _running = false;
+            state.Running = false;
+            _runState = null;
             warnings.Add($"Core #{core.DisplayCoreId} 没有可用的逻辑处理器，无法启动单核负载。");
             return warnings;
         }
@@ -132,7 +141,7 @@ public sealed class LoadGenerator : IDisposable
 
             int targetCpu = cpu;
             int generation = Volatile.Read(ref _generation);
-            Thread thread = new(() => LoadLoop(targetCpu, generation))
+            Thread thread = new(() => LoadLoop(targetCpu, generation, state))
             {
                 IsBackground = true,
                 Name = $"ZenVF-SSE2-Single-CCD{core.CcdIndex}-Core{core.DisplayCoreId}-CPU{targetCpu}",
@@ -147,12 +156,21 @@ public sealed class LoadGenerator : IDisposable
 
     public void Stop()
     {
-        _running = false;
+        RunState? state = _runState;
+        _runState = null;
+        if (state is not null)
+        {
+            state.Running = false;
+        }
+
+        const int totalStopTimeoutMs = 2000;
+        Stopwatch stopWatch = Stopwatch.StartNew();
         foreach (Thread thread in _threads)
         {
             try
             {
-                thread.Join(2000);
+                int remaining = Math.Max(0, totalStopTimeoutMs - (int)stopWatch.ElapsedMilliseconds);
+                thread.Join(remaining);
             }
             catch
             {
@@ -168,7 +186,7 @@ public sealed class LoadGenerator : IDisposable
 
     public void Dispose() => Stop();
 
-    private void LoadLoop(int cpu, int generation)
+    private void LoadLoop(int cpu, int generation, RunState state)
     {
         bool counted = false;
         try
@@ -212,11 +230,11 @@ public sealed class LoadGenerator : IDisposable
 
             if (Sse2.IsSupported)
             {
-                RunSse2Loop();
+                RunSse2Loop(state);
             }
             else
             {
-                RunScalarLoop();
+                RunScalarLoop(state);
             }
         }
         catch (Exception ex)
@@ -237,7 +255,7 @@ public sealed class LoadGenerator : IDisposable
         }
     }
 
-    private void RunSse2Loop()
+    private static void RunSse2Loop(RunState state)
     {
         // Twelve independent chains hide multiply latency and keep both 128-bit
         // FP pipes fed. The recurrence v = v * factor + bias settles near 1.0,
@@ -261,7 +279,7 @@ public sealed class LoadGenerator : IDisposable
         Vector128<float> v10 = Vector128.Create(1.41f, 1.42f, 1.43f, 1.44f);
         Vector128<float> v11 = Vector128.Create(1.45f, 1.46f, 1.47f, 1.48f);
 
-        while (_running)
+        while (state.Running)
         {
             for (int i = 0; i < 512; i++)
             {
@@ -295,20 +313,20 @@ public sealed class LoadGenerator : IDisposable
         GC.KeepAlive(sink);
     }
 
-    private void RunScalarLoop()
+    private static void RunScalarLoop(RunState state)
     {
         double a = 1.01;
         double b = 1.02;
         double c = 1.03;
         double d = 1.04;
-        while (_running)
+        while (state.Running)
         {
             for (int i = 0; i < 4096; i++)
             {
                 a = (a * 0.9999999) + 0.0000001;
-                b = (b * 1.0000001) + 0.0000001;
+                b = (b * 0.9999998) + 0.0000002;
                 c = Math.Sqrt((c * 0.9999999) + 0.0000001);
-                d = Math.Sqrt((d * 1.0000001) + 0.0000001);
+                d = Math.Sqrt((d * 0.9999998) + 0.0000002);
             }
         }
 

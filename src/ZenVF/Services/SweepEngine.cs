@@ -57,7 +57,7 @@ public sealed class SweepEngine
     private const int ClockShortfallToleranceMHz = 100;
 
     public async Task<SweepRunResult> RunAsync(
-        SmuController smu,
+        ISmuController smu,
         ISensorService sensors,
         CpuTopology topology,
         CpuDescriptor cpu,
@@ -101,6 +101,11 @@ public sealed class SweepEngine
             }
 
             await Task.Delay(350, cancellationToken).ConfigureAwait(false);
+            if (load.ActiveThreads <= 0)
+            {
+                throw new InvalidOperationException("全核 SSE2 负载线程未能启动，已中止测试。");
+            }
+
             log(new LogEntry { Level = LogLevel.Info, Message = $"已启动 {load.ActiveThreads} 个{label} SSE2 负载线程（每个逻辑处理器一个）。" });
             if (load.LastError is string loadError)
             {
@@ -153,9 +158,9 @@ public sealed class SweepEngine
                 List<double> tctlValues = new();
                 List<double> pptLimits = new();
                 List<double> busSpeeds = new();
-                DateTime sampleStart = DateTime.Now;
+                Stopwatch sampleWatch = Stopwatch.StartNew();
 
-                while ((DateTime.Now - sampleStart).TotalSeconds < settings.SampleSeconds)
+                while (sampleWatch.Elapsed.TotalSeconds < settings.SampleSeconds)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     SensorSnapshot snapshot = sensors.Sample();
@@ -242,7 +247,7 @@ public sealed class SweepEngine
                         thermal.Check(snapshot.Tctl);
                     }
 
-                    double sampleFraction = (DateTime.Now - sampleStart).TotalSeconds / Math.Max(1, settings.SampleSeconds);
+                    double sampleFraction = sampleWatch.Elapsed.TotalSeconds / Math.Max(1, settings.SampleSeconds);
                     progress(new SweepProgress
                     {
                         StepIndex = step + 1,
@@ -254,8 +259,13 @@ public sealed class SweepEngine
                         Elapsed = stopwatch.Elapsed
                     });
 
-                    int remaining = (int)((settings.SampleSeconds - (DateTime.Now - sampleStart).TotalSeconds) * 1000);
-                    await Task.Delay(Math.Clamp(remaining, 150, 250), cancellationToken).ConfigureAwait(false);
+                    int remaining = (int)((settings.SampleSeconds - sampleWatch.Elapsed.TotalSeconds) * 1000);
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(Math.Clamp(remaining, 50, 250), cancellationToken).ConfigureAwait(false);
                 }
 
                 double power = packagePowers.Count > 0 ? packagePowers.Average() : 0;
@@ -334,7 +344,8 @@ public sealed class SweepEngine
                         CcdIndex = list[0].CcdIndex,
                         ClockMHz = Math.Round(clock, 1),
                         Voltage = Math.Round(voltage, 4),
-                        Temperature = Math.Round(temperature, 1)
+                        Temperature = Math.Round(temperature, 1),
+                        SampleCount = Math.Min(clockValues.Count, voltageValues.Count)
                     });
                 }
 
@@ -461,10 +472,10 @@ public sealed class SweepEngine
     }
 
     /// <summary>
-    /// Restores the FMax recorded by <see cref="SmuController"/> before the
+    /// Restores the FMax recorded by <see cref="ISmuController"/> before the
     /// first write of this run. Never throws: it runs inside finally blocks.
     /// </summary>
-    private static bool RestoreAfterRun(SmuController smu, CpuDescriptor cpu, Action<LogEntry> log)
+    private static bool RestoreAfterRun(ISmuController smu, CpuDescriptor cpu, Action<LogEntry> log)
     {
         try
         {
@@ -532,7 +543,7 @@ public sealed class SweepEngine
     /// points reflect single-core load rather than all-core load.
     /// </summary>
     public async Task<SweepRunResult> RunSingleCoreSweepAsync(
-        SmuController smu,
+        ISmuController smu,
         ISensorService sensors,
         CpuTopology topology,
         CpuDescriptor cpu,
@@ -551,8 +562,8 @@ public sealed class SweepEngine
         SweepRunResult result = SweepRunResult.Create(cpu, settings, new List<SweepSeries>(), started);
 
         using LoadGenerator load = new();
-        bool? useVddcrVdd = null;
-        int missingVddcrSamples = 0;
+        bool vddcrSourceLogged = false;
+        bool vddcrFallbackWarned = false;
 
         try
         {
@@ -697,17 +708,19 @@ public sealed class SweepEngine
                             .ConfigureAwait(false);
 
                         List<double> clockValues = new();
-                        // VDDCR_VDD stays a single source once chosen; the Core
-                        // VID fallback can flip between PM table and LHM, so
-                        // keep values per source and use only one per core.
-                        Dictionary<string, List<double>> voltagesBySource = new();
+                        // Prefer CPU VDDCR_VDD whenever the current core got valid
+                        // PM-table samples, falling back to Core VID only for this
+                        // core so a temporary PCI lock miss never sticks for the
+                        // rest of the sweep.
+                        Dictionary<string, List<double>> vddcrBySource = new();
+                        Dictionary<string, List<double>> vidBySource = new();
                         List<double> temperatureValues = new();
                         List<double> packagePowers = new();
                         List<double> tctlValues = new();
                         SensorSnapshot? lastSnapshot = null;
-                        DateTime sampleStart = DateTime.Now;
+                        Stopwatch sampleWatch = Stopwatch.StartNew();
 
-                        while ((DateTime.Now - sampleStart).TotalSeconds < settings.SampleSeconds)
+                        while (sampleWatch.Elapsed.TotalSeconds < settings.SampleSeconds)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             SensorSnapshot snapshot = sensors.Sample();
@@ -717,52 +730,33 @@ public sealed class SweepEngine
                                 SensorCoreSample? target = FindTargetCore(snapshot, core);
                                 if (target is not null)
                                 {
-                                    if (useVddcrVdd is null)
-                                    {
-                                        if (SensorValueSanity.IsPlausibleVoltage(snapshot.VddcrVdd))
-                                        {
-                                            useVddcrVdd = true;
-                                            log(new LogEntry
-                                            {
-                                                Level = LogLevel.Info,
-                                                Message = "每核单独测试电压源：CPU VDDCR_VDD（SMU PM table SVI3 遥测）。"
-                                            });
-                                        }
-                                        else if (++missingVddcrSamples >= 5)
-                                        {
-                                            useVddcrVdd = false;
-                                            log(new LogEntry
-                                            {
-                                                Level = LogLevel.Warning,
-                                                Message = "每核单独测试连续多个采样未读到 CPU VDDCR_VDD，已回退到 Core VID；读数可能偏低，请用 HWiNFO 对照。"
-                                            });
-                                        }
-                                    }
-
                                     if (SensorValueSanity.IsPlausibleClock(target.EffectiveClock))
                                     {
                                         clockValues.Add(target.EffectiveClock);
                                     }
 
-                                    double voltage = useVddcrVdd switch
+                                    double vddcr = SensorValueSanity.NormalizeVoltage(snapshot.VddcrVdd);
+                                    if (SensorValueSanity.IsPlausibleVoltage(vddcr))
                                     {
-                                        true => snapshot.VddcrVdd,
-                                        false => target.Vid,
-                                        _ => 0
-                                    };
-                                    voltage = SensorValueSanity.NormalizeVoltage(voltage);
-                                    if (SensorValueSanity.IsPlausibleVoltage(voltage))
-                                    {
-                                        string voltageSource = useVddcrVdd == true
-                                            ? snapshot.VddcrVddSource
-                                            : snapshot.VoltageSource;
-                                        if (!voltagesBySource.TryGetValue(voltageSource, out List<double>? values))
+                                        if (!vddcrBySource.TryGetValue(snapshot.VddcrVddSource, out List<double>? vddcrValues))
                                         {
-                                            values = new List<double>();
-                                            voltagesBySource[voltageSource] = values;
+                                            vddcrValues = new List<double>();
+                                            vddcrBySource[snapshot.VddcrVddSource] = vddcrValues;
                                         }
 
-                                        values.Add(voltage);
+                                        vddcrValues.Add(vddcr);
+                                    }
+
+                                    double vid = SensorValueSanity.NormalizeVoltage(target.Vid);
+                                    if (SensorValueSanity.IsPlausibleVoltage(vid))
+                                    {
+                                        if (!vidBySource.TryGetValue(snapshot.VoltageSource, out List<double>? vidValues))
+                                        {
+                                            vidValues = new List<double>();
+                                            vidBySource[snapshot.VoltageSource] = vidValues;
+                                        }
+
+                                        vidValues.Add(vid);
                                     }
 
                                     if (target.Temperature > 0)
@@ -790,7 +784,7 @@ public sealed class SweepEngine
                                 thermal.Check(snapshot.Tctl);
                             }
 
-                            double sampleFraction = (DateTime.Now - sampleStart).TotalSeconds
+                            double sampleFraction = sampleWatch.Elapsed.TotalSeconds
                                 / Math.Max(1, settings.SampleSeconds);
                             string stage = snapshot.Tctl > 0
                                 ? $"采样 · 单核 · {coreName} · {snapshot.Tctl:0} °C"
@@ -807,9 +801,36 @@ public sealed class SweepEngine
                                 Elapsed = stopwatch.Elapsed
                             });
 
-                            int remaining = (int)((settings.SampleSeconds - (DateTime.Now - sampleStart).TotalSeconds) * 1000);
-                            await Task.Delay(Math.Clamp(remaining, 150, 250), cancellationToken).ConfigureAwait(false);
+                            int remaining = (int)((settings.SampleSeconds - sampleWatch.Elapsed.TotalSeconds) * 1000);
+                            if (remaining <= 0)
+                            {
+                                break;
+                            }
+
+                            await Task.Delay(Math.Clamp(remaining, 50, 250), cancellationToken).ConfigureAwait(false);
                         }
+
+                        bool usedVddcr = vddcrBySource.Count > 0;
+                        if (usedVddcr && !vddcrSourceLogged)
+                        {
+                            vddcrSourceLogged = true;
+                            log(new LogEntry
+                            {
+                                Level = LogLevel.Info,
+                                Message = "每核单独测试电压源：CPU VDDCR_VDD（SMU PM table SVI3 遥测）。"
+                            });
+                        }
+                        else if (!usedVddcr && vidBySource.Count > 0 && !vddcrFallbackWarned)
+                        {
+                            vddcrFallbackWarned = true;
+                            log(new LogEntry
+                            {
+                                Level = LogLevel.Warning,
+                                Message = "每核单独测试未读到 CPU VDDCR_VDD，当前核心回退到 Core VID；读数可能偏低，请用 HWiNFO 对照。"
+                            });
+                        }
+
+                        Dictionary<string, List<double>> voltagesBySource = usedVddcr ? vddcrBySource : vidBySource;
 
                         Dictionary<string, int> sourceCounts = voltagesBySource
                             .ToDictionary(pair => pair.Key, pair => pair.Value.Count);
@@ -1063,7 +1084,7 @@ public sealed class SweepEngine
     /// requested value.
     /// </summary>
     private static (uint EffectiveCeiling, int EffectiveActual) ApplyFMaxStep(
-        SmuController smu,
+        ISmuController smu,
         CpuDescriptor cpu,
         int requestedActual,
         uint requestedCeiling,

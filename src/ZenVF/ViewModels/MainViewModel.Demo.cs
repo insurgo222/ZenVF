@@ -26,6 +26,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(IsPboArmed));
         OnPropertyChanged(nameof(CanTogglePbo));
         OnPropertyChanged(nameof(PboToggleHint));
+        OnPropertyChanged(nameof(ShowTakeoverPrompt));
 
         CpuName = _cpu.Name;
         ArchitectureText = "Zen 5";

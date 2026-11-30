@@ -13,7 +13,7 @@ public sealed class FusedLimits
     public int? Edc { get; init; }
 }
 
-public sealed class SmuController : IDisposable
+public sealed class SmuController : ISmuController, IDisposable
 {
     public const uint DesktopGetFMax = 0x6E;
     public const uint DesktopSetFMax = 0x70;
@@ -52,6 +52,10 @@ public sealed class SmuController : IDisposable
     private int _vddcrVddVoltageIndex = -1;
     private int _vddcrVddFallbackIndex = -1;
     private int _vddcrVddSecondFallbackIndex = -1;
+    private int _pptLimitIndex = -1;
+    private int _pptLimitFallbackIndex = -1;
+    private int _tdcLimitIndex = -1;
+    private int _edcLimitIndex = -1;
 
     public SmuController(CpuDescriptor cpu)
     {
@@ -555,6 +559,16 @@ public sealed class SmuController : IDisposable
                 // remain last-resort fallbacks only.
                 // 0x00621201 / 0x00621202 are assumed to share this layout.
                 case 0x00620205:
+                    _pmTableSize = 0x994;
+                    _perCoreVoltageBase = 317;
+                    _vddcrVddVoltageIndex = 49;
+                    _vddcrVddFallbackIndex = 19;
+                    _vddcrVddSecondFallbackIndex = 18;
+                    _pptLimitIndex = 2;
+                    _pptLimitFallbackIndex = 0;
+                    _tdcLimitIndex = 8;
+                    _edcLimitIndex = 63;
+                    break;
                 case 0x00621201:
                 case 0x00621202:
                     _pmTableSize = 0x994;
@@ -562,6 +576,10 @@ public sealed class SmuController : IDisposable
                     _vddcrVddVoltageIndex = 49;
                     _vddcrVddFallbackIndex = 19;
                     _vddcrVddSecondFallbackIndex = 18;
+                    _pptLimitIndex = 0;
+                    _pptLimitFallbackIndex = 2;
+                    _tdcLimitIndex = 8;
+                    _edcLimitIndex = 63;
                     break;
                 default:
                     _pmTableSize = 0;
@@ -569,6 +587,10 @@ public sealed class SmuController : IDisposable
                     _vddcrVddVoltageIndex = -1;
                     _vddcrVddFallbackIndex = -1;
                     _vddcrVddSecondFallbackIndex = -1;
+                    _pptLimitIndex = -1;
+                    _pptLimitFallbackIndex = -1;
+                    _tdcLimitIndex = -1;
+                    _edcLimitIndex = -1;
                     break;
             }
         }
@@ -580,6 +602,10 @@ public sealed class SmuController : IDisposable
             _vddcrVddVoltageIndex = -1;
             _vddcrVddFallbackIndex = -1;
             _vddcrVddSecondFallbackIndex = -1;
+            _pptLimitIndex = -1;
+            _pptLimitFallbackIndex = -1;
+            _tdcLimitIndex = -1;
+            _edcLimitIndex = -1;
         }
     }
 
@@ -597,8 +623,22 @@ public sealed class SmuController : IDisposable
 
     public bool TryReadCoreVoltages(int coreCount, out double[] voltages, out double packageVoltage)
     {
+        return TryReadCoreVoltages(coreCount, out voltages, out packageVoltage, out _, out _, out _);
+    }
+
+    public bool TryReadCoreVoltages(
+        int coreCount,
+        out double[] voltages,
+        out double packageVoltage,
+        out double pptLimit,
+        out double tdcLimit,
+        out double edcLimit)
+    {
         voltages = Array.Empty<double>();
         packageVoltage = 0;
+        pptLimit = 0;
+        tdcLimit = 0;
+        edcLimit = 0;
         int tableSize = _pmTableSize;
         int baseIndex = _perCoreVoltageBase;
         if (coreCount <= 0 || tableSize <= 0 || baseIndex < 0 || !_pawnIo.IsLoaded)
@@ -641,6 +681,13 @@ public sealed class SmuController : IDisposable
                 // rounded-up long count, so the final few padding bytes can be
                 // absent. All per-core entries are well before the padding.
                 Buffer.BlockCopy(raw, 0, table, 0, Math.Min(tableSize, bytesRead));
+
+                (pptLimit, tdcLimit, edcLimit) = ReadPmTablePowerLimits(
+                    table,
+                    _pptLimitIndex,
+                    _pptLimitFallbackIndex,
+                    _tdcLimitIndex,
+                    _edcLimitIndex);
 
                 double package = ReadPmTableVoltage(table, _vddcrVddVoltageIndex);
                 if (package <= 0)
@@ -693,6 +740,35 @@ public sealed class SmuController : IDisposable
         }
 
         return false;
+    }
+
+    internal static (double PptLimit, double TdcLimit, double EdcLimit) ReadPmTablePowerLimits(
+        float[] table,
+        int pptIndex,
+        int pptFallbackIndex,
+        int tdcIndex,
+        int edcIndex)
+    {
+        double ppt = ReadPmTableLimit(table, pptIndex, minValid: 5.0);
+        if (ppt <= 0)
+        {
+            ppt = ReadPmTableLimit(table, pptFallbackIndex, minValid: 5.0);
+        }
+
+        double tdc = ReadPmTableLimit(table, tdcIndex, minValid: 1.0);
+        double edc = ReadPmTableLimit(table, edcIndex, minValid: 1.0);
+        return (ppt, tdc, edc);
+    }
+
+    private static double ReadPmTableLimit(float[] table, int index, double minValid)
+    {
+        if ((uint)index >= (uint)table.Length)
+        {
+            return 0;
+        }
+
+        double value = table[index];
+        return double.IsFinite(value) && value > minValid && value <= 5000.0 ? value : 0;
     }
 
     private static double ReadPmTableVoltage(float[] table, int index)

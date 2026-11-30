@@ -67,8 +67,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _startFMaxText = "5425";
     private string _endFMaxText = "4700";
     private string _stepText = "100";
-    private string _warmupText = "5";
-    private string _sampleText = "5";
+    private string _warmupText = "3";
+    private string _sampleText = "3";
     private string _stepCountText = "—";
     private string _planSummaryText = "—";
     private string _singleCorePlanText = "每核单独测试参数待检查";
@@ -108,13 +108,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _perCorePlotModel = ChartBuilder.BuildPerCore(null, _isDemo);
         _singleCorePlotModel = ChartBuilder.BuildPerCore(null, _isDemo, true);
 
-        _startCommand = new AsyncRelayCommand(StartAsync, () => CanStart);
-        _singleCoreStartCommand = new AsyncRelayCommand(StartSingleCoreSweepAsync, () => CanStartSingleCore);
+        _startCommand = new AsyncRelayCommand(StartAsync, () => CanStart, HandleCommandError);
+        _singleCoreStartCommand = new AsyncRelayCommand(StartSingleCoreSweepAsync, () => CanStartSingleCore, HandleCommandError);
         _stopCommand = new RelayCommand(Stop, () => IsRunning);
         ClearLogCommand = new RelayCommand(() => LogItems.Clear());
-        _togglePboCommand = new AsyncRelayCommand(TogglePboAsync, () => CanTogglePbo && !IsRunning);
-        _installPawnIoCommand = new AsyncRelayCommand(InstallPawnIoAsync, () => CanInstallPawnIo);
-        _reconnectSmuCommand = new AsyncRelayCommand(ReconnectSmuAsync, () => CanReconnectSmu);
+        _togglePboCommand = new AsyncRelayCommand(TogglePboAsync, () => CanTogglePbo && !IsRunning, HandleCommandError);
+        _installPawnIoCommand = new AsyncRelayCommand(InstallPawnIoAsync, () => CanInstallPawnIo, HandleCommandError);
+        _reconnectSmuCommand = new AsyncRelayCommand(ReconnectSmuAsync, () => CanReconnectSmu, HandleCommandError);
 
         try
         {
@@ -166,6 +166,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(ShowReconnectSmu));
                 OnPropertyChanged(nameof(CanReconnectSmu));
+                OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
                 RefreshCommands();
@@ -201,6 +202,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
                 OnPropertyChanged(nameof(PboToggleHint));
+                OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 RefreshCommands();
             }
         }
@@ -215,6 +217,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(ShowReconnectSmu));
                 OnPropertyChanged(nameof(CanReconnectSmu));
+                OnPropertyChanged(nameof(ShowTakeoverPrompt));
                 OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(CanStartSingleCore));
                 RefreshCommands();
@@ -223,6 +226,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool CanTogglePbo => _smu?.IsAvailable == true || IsDemo;
+    public bool ShowTakeoverPrompt => CanTogglePbo && !IsPboArmed && !IsInitializing;
     public bool CanInstallPawnIo => !IsDemo && !PawnIoNative.IsInstalled && File.Exists(GetPawnIoInstallerPath());
 
     /// <summary>Offered while the SMU is unavailable on a supported CPU and nothing else is running.</summary>
@@ -409,12 +413,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (IsDemo)
             {
-                return IsPboArmed ? "演示模式 · 已打开（不会修改硬件）" : "演示模式 · 未打开";
+                return IsPboArmed ? "演示模式 · 已打开（不会修改硬件）" : "演示模式 · 未开启，打开后可开始测试";
             }
 
             if (!IsPboArmed)
             {
-                return "未打开 · 不会修改 CPU 频率";
+                return "未开启 · 不会修改 CPU 频率";
             }
 
             if (_originalFMaxCeiling == 0)
@@ -618,7 +622,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task InitializeAsync()
     {
-        Log(LogLevel.Info, $"ZenVF {AppVersion}（构建 {BuildStamp()}）— AMD Zen 4 / Zen 5 V/F 扫描工具（默认 5 秒预热 + 5 秒采样）");
+        Log(LogLevel.Info, $"ZenVF {AppVersion}（构建 {BuildStamp()}）— AMD Zen 4 / Zen 5 V/F 扫描工具（默认 3 秒预热 + 3 秒采样）");
         if (!IsDemo)
         {
             Log(LogLevel.Info, IsElevated ? "进程已提权。" : "进程未提权，硬件写入可能不可用。");
@@ -671,13 +675,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Log(LogLevel level, string message)
     {
-        if (!Application.Current.Dispatcher.CheckAccess())
-        {
-            Dispatch(() => AddLog(new LogEntry { Level = level, Message = message }));
-            return;
-        }
+        Dispatch(() => AddLog(new LogEntry { Level = level, Message = message }));
+    }
 
-        AddLog(new LogEntry { Level = level, Message = message });
+    private void HandleCommandError(Exception ex)
+    {
+        Log(LogLevel.Error, $"操作异常：{ex.Message}");
     }
 
     private void AddLog(LogEntry entry)

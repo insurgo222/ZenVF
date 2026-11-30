@@ -583,23 +583,6 @@ public static class ChartBuilder
         {
             ApplyEmptyState(model, xAxis, yAxis, xMin, xMax, yMin, yMax);
         }
-        else if (result?.StockFMax is int stock)
-        {
-            string label = result.StockFMaxCeiling is int ceiling && ceiling != stock
-                ? $"STOCK {stock} MHz  ·  SMU CEILING {ceiling} MHz"
-                : $"STOCK {stock} MHz";
-
-            model.Annotations.Add(new PlainTextAnnotation
-            {
-                Text = label,
-                TextPosition = new DataPoint(xMax - ((xMax - xMin) * 0.015), yMin + ((yMax - yMin) * 0.055)),
-                TextColor = OxyColor.FromAColor(180, Yellow),
-                Font = "Bahnschrift",
-                FontSize = 11,
-                TextHorizontalAlignment = HorizontalAlignment.Right,
-                TextVerticalAlignment = VerticalAlignment.Bottom
-            });
-        }
 
         return model;
     }
@@ -784,24 +767,6 @@ public static class ChartBuilder
                 Font = "Bahnschrift",
                 FontSize = 11,
                 TextHorizontalAlignment = HorizontalAlignment.Left,
-                TextVerticalAlignment = VerticalAlignment.Bottom
-            });
-        }
-
-        if (model.Series.Count > 0 && result?.StockFMax is int stock)
-        {
-            string label = result.StockFMaxCeiling is int ceiling && ceiling != stock
-                ? $"STOCK {stock} MHz  ·  SMU CEILING {ceiling} MHz"
-                : $"STOCK {stock} MHz";
-
-            model.Annotations.Add(new PlainTextAnnotation
-            {
-                Text = label,
-                TextPosition = new DataPoint(xMax - ((xMax - xMin) * 0.015), yMin + ((yMax - yMin) * 0.055)),
-                TextColor = OxyColor.FromAColor(180, Yellow),
-                Font = "Bahnschrift",
-                FontSize = 11,
-                TextHorizontalAlignment = HorizontalAlignment.Right,
                 TextVerticalAlignment = VerticalAlignment.Bottom
             });
         }

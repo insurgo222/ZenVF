@@ -22,13 +22,13 @@ MPL-2.0 允许以较大作品的一部分分发该库。ZenVF 未修改 LibreHar
 - 分发方式：通过 NuGet 引用未修改的程序集。
 - 许可证全文：`licenses/MIT-OxyPlot.txt`.
 
-## PawnIO 2.1
+## PawnIO 2.2
 
 - 用途：用户态程序通过 PawnIO 设备加载 RyzenSMU 模块并访问 AMD SMU。
 - 许可证：GNU General Public License version 2，附 PawnIO 特有的设备 IOCTL 链接例外。
 - 项目主页与源码：<https://github.com/namazso/PawnIO>
 - 版权：Copyright (C) 2026 namazso.
-- 分发方式：随程序附带未修改的官方安装包 `PawnIO_setup.exe`（文件版本 2.1.0.0）。
+- 分发方式：随程序附带未修改的官方安装包 `PawnIO_setup.exe`（文件版本 2.2.0.0）。
 - 许可证全文：`licenses/GPL-2.0-PawnIO.txt`.
 
 PawnIO 的链接例外允许独立程序仅通过设备 IOCTL 接口与 PawnIO 通信，而不使该程序整体受 GPL 约束。ZenVF 不包含 PawnIO 的驱动源码，也不静态链接 PawnIO。PawnIO 的完整源码可从上述项目主页获取；如需要，也可通过项目 issue 联系以获取对应源码副本。

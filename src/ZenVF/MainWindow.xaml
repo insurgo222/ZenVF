@@ -320,9 +320,18 @@
                                     <Button Grid.Column="1" Style="{StaticResource SwitchButton}" VerticalAlignment="Top"
                                             Command="{Binding TogglePboCommand}"
                                             IsEnabled="{Binding CanTogglePbo}"
-                                            ToolTip="打开后才能修改 CPU 的最高加速频率"
+                                            ToolTip="开始测试前需先打开此开关，允许程序按档位调整 CPU 最高加速频率"
                                             AutomationProperties.Name="最高频率接管开关" />
                                 </Grid>
+
+                                <Border Background="{DynamicResource WarningSoftBrush}"
+                                        BorderBrush="{DynamicResource PboOnBorderBrush}" BorderThickness="1"
+                                        Padding="9,6" Margin="0,8,0,0"
+                                        Visibility="{Binding ShowTakeoverPrompt, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="开始测试前，请先打开“接管”开关"
+                                               FontSize="11" Foreground="{DynamicResource YellowBrush}"
+                                               TextWrapping="Wrap" LineHeight="16" />
+                                </Border>
 
                                 <Border Style="{StaticResource Inset}" Margin="0,12,0,0" Padding="10,4">
                                     <Grid MinHeight="26">
@@ -423,13 +432,13 @@
                                         <TextBox Style="{StaticResource NumericTextBox}"
                                                  Text="{Binding StepText, UpdateSourceTrigger=PropertyChanged}" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="2" ToolTip="先让 CPU 跑一会儿，等频率稳定；默认 5 秒。">
+                                    <StackPanel Grid.Column="2" ToolTip="先让 CPU 跑一会儿，等频率稳定；默认 3 秒。">
                                         <TextBlock Style="{StaticResource FieldLabel}" Text="预热 秒" />
                                         <TextBox Style="{StaticResource NumericTextBox}"
                                                  Text="{Binding WarmupText, UpdateSourceTrigger=PropertyChanged}" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="4"
-                                                ToolTip="记录数据的时长；默认 5 秒。曲线跳动大时可改 10 秒。">
+                                                ToolTip="记录数据的时长；默认 3 秒。曲线跳动大时可改 5–10 秒。">
                                         <TextBlock Style="{StaticResource FieldLabel}" Text="采样 秒" />
                                         <TextBox Style="{StaticResource NumericTextBox}"
                                                  Text="{Binding SampleText, UpdateSourceTrigger=PropertyChanged}" />

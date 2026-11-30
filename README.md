@@ -72,7 +72,7 @@ ZenVF 是 AMD Zen 4 / Zen 5 的 PBO 频率-电压（V/F）测试工具。它逐�
 ## 快速开始
 
 1. 运行 `ZenVF.exe`，允许管理员权限。启动日志第一行会显示构建时间，可据此确认运行的版本。
-2. 选择 CCD，填写起始/结束频率、步进、预热和采样时间。默认预热 `5 s`、采样 `5 s`。
+2. 选择 CCD，填写起始/结束频率、步进、预热和采样时间。默认预热 `3 s`、采样 `3 s`。
 3. 打开"最高频率接管"。
 4. 点"开始全核测试"或"开始每核单独测试"。
 5. 测试结束、停止或退出程序时会恢复原始 FMax。
@@ -85,7 +85,6 @@ ZenVF.exe --demo                演示模式，不访问硬件
 ZenVF.exe --demo-eclk           演示 eCLK 已检测状态
 ZenVF.exe --theme system|light|dark
 ZenVF.exe --accent "#5BC0BE"
-ZenVF.exe --no-elevate          跳过提权重启提示
 ZenVF.exe --demo --screenshot out.png
 ZenVF.exe --demo --screenshot out.png --screenshot-tab 0|1|2
 ZenVF.exe --demo --screenshot-core out.png [--screenshot-tab 2]   每核电压窗口（加 2 为每核单独测试）

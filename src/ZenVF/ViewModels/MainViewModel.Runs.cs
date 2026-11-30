@@ -126,7 +126,12 @@ public sealed partial class MainViewModel
             return;
         }
 
-        if (!TryPrepareHardwareRun("无法读取当前 FMax，已取消全核测试。"))
+        if (!await TryPrepareHardwareRunAsync("无法读取当前 FMax，已取消全核测试。"))
+        {
+            return;
+        }
+
+        if (_smu is null || _topology is null || _cpu is null || _sensors is null)
         {
             return;
         }
@@ -151,18 +156,25 @@ public sealed partial class MainViewModel
         string completedStage = string.Empty;
         try
         {
-            Task<SweepRunResult> runTask = _engine.RunAsync(
-                _smu,
-                _sensors,
-                _topology,
-                _cpu,
+            SmuController smu = _smu;
+            ISensorService sensors = _sensors;
+            CpuTopology topology = _topology;
+            CpuDescriptor cpu = _cpu;
+            CancellationToken token = _cts.Token;
+            double eclkRatio = _startupEclkRatio ?? 1.0;
+
+            Task<SweepRunResult> runTask = Task.Run(() => _engine.RunAsync(
+                smu,
+                sensors,
+                topology,
+                cpu,
                 settings,
                 entry => Dispatch(() => AddLog(entry)),
                 progress => Dispatch(() => ApplyProgress(progress)),
                 cores => Dispatch(() => AddCoreVoltages(cores)),
                 point => Dispatch(() => AddLivePoint(point)),
-                _cts.Token,
-                _startupEclkRatio ?? 1.0);
+                token,
+                eclkRatio));
             _runTask = runTask;
 
             SweepRunResult result = await runTask;
@@ -221,7 +233,12 @@ public sealed partial class MainViewModel
             return;
         }
 
-        if (!TryPrepareHardwareRun("无法读取当前最高频率，已取消单核测试。"))
+        if (!await TryPrepareHardwareRunAsync("无法读取当前最高频率，已取消单核测试。"))
+        {
+            return;
+        }
+
+        if (_smu is null || _topology is null || _cpu is null || _sensors is null)
         {
             return;
         }
@@ -249,17 +266,24 @@ public sealed partial class MainViewModel
         string completedStage = string.Empty;
         try
         {
-            Task<SweepRunResult> runTask = _engine.RunSingleCoreSweepAsync(
-                _smu,
-                _sensors,
-                _topology,
-                _cpu,
+            SmuController smu = _smu;
+            ISensorService sensors = _sensors;
+            CpuTopology topology = _topology;
+            CpuDescriptor cpu = _cpu;
+            CancellationToken token = _cts.Token;
+            double eclkRatio = _startupEclkRatio ?? 1.0;
+
+            Task<SweepRunResult> runTask = Task.Run(() => _engine.RunSingleCoreSweepAsync(
+                smu,
+                sensors,
+                topology,
+                cpu,
                 settings,
                 entry => Dispatch(() => AddLog(entry)),
                 progress => Dispatch(() => ApplySingleCoreProgress(progress)),
                 frequency => Dispatch(() => AddSingleCoreSweep(frequency)),
-                _cts.Token,
-                _startupEclkRatio ?? 1.0);
+                token,
+                eclkRatio));
             _runTask = runTask;
 
             SweepRunResult result = await runTask;
@@ -307,10 +331,10 @@ public sealed partial class MainViewModel
 
     /// <summary>
     /// Checks shared by both hardware runs: hardware is ready and the current
-    /// FMax can be read; records it as the original if none is known yet.
+    /// FMax can be read off the UI thread; records it as the original if none
+    /// is known yet.
     /// </summary>
-    [System.Diagnostics.CodeAnalysis.MemberNotNullWhen(true, nameof(_smu), nameof(_topology), nameof(_cpu), nameof(_sensors))]
-    private bool TryPrepareHardwareRun(string readFailedMessage)
+    private async Task<bool> TryPrepareHardwareRunAsync(string readFailedMessage)
     {
         if (_smu is null || _topology is null || _cpu is null || _sensors is null)
         {
@@ -318,7 +342,9 @@ public sealed partial class MainViewModel
             return false;
         }
 
-        if (!_smu.TryGetFMaxCeiling(out uint currentCeiling))
+        SmuController smu = _smu;
+        uint? read = await Task.Run(() => smu.TryGetFMaxCeiling(out uint c) ? (uint?)c : null);
+        if (read is not uint currentCeiling)
         {
             Log(LogLevel.Error, readFailedMessage);
             return false;
@@ -329,6 +355,7 @@ public sealed partial class MainViewModel
             _originalFMaxCeiling = currentCeiling;
             OriginalFMaxText = $"{ActualFromCeiling(currentCeiling)} MHz";
             OnPropertyChanged(nameof(PboToggleHint));
+            OnPropertyChanged(nameof(ShowTakeoverPrompt));
         }
 
         return true;

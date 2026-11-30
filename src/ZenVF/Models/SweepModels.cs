@@ -10,8 +10,8 @@ public sealed class SweepSettings
     // 9800X3D testing showed only about 0.01 V difference between 5+5 and
     // 10+10, so 5+5 is the default. Longer times remain available for noisy
     // systems or for a final, more conservative run.
-    public int WarmupSeconds { get; set; } = 5;
-    public int SampleSeconds { get; set; } = 5;
+    public int WarmupSeconds { get; set; } = 3;
+    public int SampleSeconds { get; set; } = 3;
     public HashSet<int> SelectedCcds { get; set; } = new();
 
     public int StepCount => BuildFrequencies().Count;

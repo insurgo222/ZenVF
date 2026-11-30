@@ -79,8 +79,8 @@ public static class DemoData
             StartFMax = 5900,
             EndFMax = 4300,
             StepMHz = 100,
-            WarmupSeconds = 5,
-            SampleSeconds = 5,
+            WarmupSeconds = 3,
+            SampleSeconds = 3,
             SelectedCcds = new HashSet<int> { 0, 1 }
         };
     }

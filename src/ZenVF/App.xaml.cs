@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.IO;
-using System.Security.Principal;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -26,48 +24,6 @@ public partial class App : Application
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         _options = AppOptions.Parse(e.Args);
 
-        if (!_options.Demo && !_options.SkipElevation && !IsAdministrator())
-        {
-            MessageBoxResult choice = MessageBox.Show(
-                "ZenVF 需要管理员权限才能加载 PawnIO 并写入 AMD SMU 的 PBO FMax。\n\n" +
-                "是：以管理员身份重新启动\n" +
-                "否：以演示模式运行（不访问硬件）\n" +
-                "取消：退出",
-                "需要管理员权限",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Warning);
-
-            if (choice == MessageBoxResult.Cancel)
-            {
-                Shutdown(0);
-                return;
-            }
-
-            if (choice == MessageBoxResult.Yes)
-            {
-                if (TryRestartElevated(e.Args))
-                {
-                    Shutdown(0);
-                    return;
-                }
-
-                MessageBox.Show("无法以管理员身份重新启动。将以演示模式继续。", "ZenVF", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-
-            _options = new AppOptions
-            {
-                Demo = true,
-                ScreenshotPath = _options.ScreenshotPath,
-                ScreenshotTab = _options.ScreenshotTab,
-                SkipElevation = _options.SkipElevation,
-                ThemeOverride = _options.ThemeOverride,
-                AccentOverride = _options.AccentOverride,
-                DemoEclk = _options.DemoEclk,
-                ScreenshotCore = _options.ScreenshotCore,
-                ScreenshotTheme = _options.ScreenshotTheme
-            };
-        }
-
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         // A crash on a worker thread terminates the process without closing
         // the window, so FMax must be restored from these hooks as well.
@@ -91,49 +47,6 @@ public partial class App : Application
         MainWindow window = new(_options);
         MainWindow = window;
         window.Show();
-    }
-
-    private static bool IsAdministrator()
-    {
-        try
-        {
-            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool TryRestartElevated(string[] args)
-    {
-        try
-        {
-            string? executable = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(executable))
-            {
-                return false;
-            }
-
-            string arguments = string.Join(" ", args.Select(QuoteArgument));
-            ProcessStartInfo startInfo = new(executable, arguments)
-            {
-                UseShellExecute = true,
-                Verb = "runas"
-            };
-            Process.Start(startInfo);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static string QuoteArgument(string argument)
-    {
-        return argument.Contains(' ') ? $"\"{argument.Replace("\"", "\\\"")}\"" : argument;
     }
 
     private static void WriteCrashLog(string text)
