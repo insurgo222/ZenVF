@@ -197,11 +197,11 @@ public sealed partial class MainViewModel
         string subtitle;
         if (allSteps > 0)
         {
-            subtitle = $"{cpuName} · 全核 {allSteps} 档 · {allCores} 核{stock}";
+            subtitle = $"{cpuName} · 全核 {allSteps} 档 · {allCores} 核 · {result!.LoadProfileName}{stock}";
         }
         else if (singleSteps > 0)
         {
-            subtitle = $"{cpuName} · 单核 {singleSteps} 档 · {singleCores} 核{stock}";
+            subtitle = $"{cpuName} · 单核 {singleSteps} 档 · {singleCores} 核 · {_singleCoreRun!.LoadProfileName}{stock}";
         }
         else
         {

@@ -14,15 +14,18 @@ public enum LoadProfile
     HeavyHeat = 1,
     Avx2Game = 2,
     Avx2Heavy = 3,
-    Avx512Heavy = 4
+    Avx512Heavy = 4,
+    IntSerial = 5
 }
 
 /// <summary>
 /// Starts one pinned stress thread per logical processor on the selected CCDs.
-/// Default sweeps use 128-bit SSE2 (Prime95 SSE style, avoiding AVX/FMA
-/// downclocking/power). Thermal experiments can start with <see cref="LoadProfile.HeavyHeat"/>
-/// (AVX-512 FMA or AVX2 FMA + L1D cache traffic) to heat the die and cooler, then
-/// switch live back to <see cref="LoadProfile.Sse2"/> without pausing or releasing C0.
+/// Sweep runs use <see cref="LoadProfile.IntSerial"/> (single-chain ultra-light
+/// scalar integer ALU, zero FP/SIMD and zero large RAM allocation).
+/// Thermal experiments additionally use <see cref="LoadProfile.HeavyHeat"/>,
+/// <see cref="LoadProfile.Sse2"/>, <see cref="LoadProfile.Avx2Game"/>,
+/// <see cref="LoadProfile.Avx2Heavy"/>, and <see cref="LoadProfile.Avx512Heavy"/>
+/// with live profile/duty switching without pausing or releasing C0.
 /// Single-core tests load both SMT threads of one physical core so per-core
 /// effective clocks report the real clock.
 /// </summary>
@@ -31,7 +34,7 @@ public sealed class LoadGenerator : IDisposable
     private sealed class RunState
     {
         public volatile bool Running = true;
-        public volatile int Profile = (int)LoadProfile.Sse2;
+        public volatile int Profile = (int)LoadProfile.IntSerial;
         public volatile int HeatDutyPermille;
     }
 
@@ -53,16 +56,17 @@ public sealed class LoadGenerator : IDisposable
 
     public static string DescribeProfile(LoadProfile profile) => profile switch
     {
+        LoadProfile.IntSerial => "标量整数（单链极轻 ALU）",
         LoadProfile.Sse2 => "128-bit SSE2",
         LoadProfile.Avx2Game => Avx2.IsSupported ? "AVX2 游戏混合 (FP32+INT+L2)" : "128-bit SSE2",
         LoadProfile.Avx2Heavy => Avx2.IsSupported && Fma.IsSupported ? "AVX2 FP64 FMA + L1D" : "128-bit SSE2",
         LoadProfile.Avx512Heavy => Avx512F.IsSupported ? "AVX-512 FP64 FMA + L1D" : HeavyProfileName,
         LoadProfile.HeavyHeat => HeavyProfileName,
-        _ => "128-bit SSE2"
+        _ => "标量整数（单链极轻 ALU）"
     };
 
     public LoadProfile CurrentProfile =>
-        _runState is { } state ? (LoadProfile)state.Profile : LoadProfile.Sse2;
+        _runState is { } state ? (LoadProfile)state.Profile : LoadProfile.IntSerial;
 
     public double CurrentHeatDuty =>
         _runState is { } state ? Math.Clamp(state.HeatDutyPermille, 0, 1000) / 1000.0 : 0.0;
@@ -106,7 +110,7 @@ public sealed class LoadGenerator : IDisposable
     public IReadOnlyList<string> Start(
         CpuTopology topology,
         IEnumerable<int> ccdIndices,
-        LoadProfile initialProfile = LoadProfile.Sse2)
+        LoadProfile initialProfile = LoadProfile.IntSerial)
     {
         Stop();
         List<string> warnings = new();
@@ -127,57 +131,67 @@ public sealed class LoadGenerator : IDisposable
             }
         }
 
+        List<(int CcdIndex, int Cpu)> targets = new();
         HashSet<int> assignedCpus = new();
         foreach (CcdInfo ccd in topology.Ccds.Where(c => requested.Contains(c.Index)).OrderBy(c => c.Index))
         {
             List<int> cpus = ccd.LogicalProcessors.Distinct().OrderBy(i => i).ToList();
             if (cpus.Count == 0)
             {
-                warnings.Add($"CCD{ccd.Index} 没有可用的逻辑处理器，无法启动 SSE2 负载。");
+                warnings.Add($"CCD{ccd.Index} 没有可用的逻辑处理器，无法启动 {DescribeProfile(initialProfile)} 负载。");
                 continue;
             }
 
             foreach (int cpu in cpus)
             {
-                if (!assignedCpus.Add(cpu))
+                if (assignedCpus.Add(cpu))
                 {
-                    continue;
+                    targets.Add((ccd.Index, cpu));
                 }
-
-                int generation = Volatile.Read(ref _generation);
-                Thread thread = new(() => LoadLoop(cpu, generation, state))
-                {
-                    IsBackground = true,
-                    Name = $"ZenVF-SSE2-CCD{ccd.Index}-CPU{cpu}",
-                    Priority = ThreadPriority.Normal
-                };
-                _threads.Add(thread);
-                thread.Start();
             }
+        }
+
+        foreach ((int ccdIndex, int cpu) in targets)
+        {
+            int generation = Volatile.Read(ref _generation);
+            Thread thread = new(() => LoadLoop(cpu, generation, state))
+            {
+                IsBackground = true,
+                Name = $"ZenVF-{initialProfile}-CCD{ccdIndex}-CPU{cpu}",
+                Priority = ThreadPriority.Normal
+            };
+            _threads.Add(thread);
+            thread.Start();
         }
 
         if (_threads.Count == 0)
         {
             state.Running = false;
             _runState = null;
-            warnings.Add("没有启动任何 SSE2 负载线程。");
+            warnings.Add($"没有启动任何 {DescribeProfile(initialProfile)} 负载线程。");
         }
 
         return warnings;
     }
 
     /// <summary>
-    /// Starts one SSE2 thread per logical processor of the requested physical
+    /// Starts one load thread per logical processor of the requested physical
     /// core (both SMT siblings on a normal desktop Ryzen). Loading the whole
     /// physical core is required for LHM's per-core effective clock, which is
     /// the average of the core's SMT threads; loading only one sibling makes
     /// that sensor report roughly half the actual core clock.
     /// </summary>
-    public IReadOnlyList<string> StartSingleCore(PhysicalCoreRef core)
+    public IReadOnlyList<string> StartSingleCore(
+        PhysicalCoreRef core,
+        LoadProfile initialProfile = LoadProfile.IntSerial)
     {
         Stop();
         List<string> warnings = new();
-        RunState state = new();
+        RunState state = new()
+        {
+            Profile = (int)initialProfile,
+            HeatDutyPermille = initialProfile == LoadProfile.HeavyHeat ? 1000 : 0
+        };
         _runState = state;
         _lastError = null;
 
@@ -211,7 +225,7 @@ public sealed class LoadGenerator : IDisposable
             Thread thread = new(() => LoadLoop(targetCpu, generation, state))
             {
                 IsBackground = true,
-                Name = $"ZenVF-SSE2-Single-CCD{core.CcdIndex}-Core{core.DisplayCoreId}-CPU{targetCpu}",
+                Name = $"ZenVF-{initialProfile}-Single-CCD{core.CcdIndex}-Core{core.DisplayCoreId}-CPU{targetCpu}",
                 Priority = ThreadPriority.Normal
             };
             _threads.Add(thread);
@@ -300,7 +314,7 @@ public sealed class LoadGenerator : IDisposable
         catch (Exception ex)
         {
             _lastError = ex.Message;
-            Debug.WriteLine($"SSE2 load thread {cpu} failed: {ex}");
+            Debug.WriteLine($"Load thread {cpu} failed: {ex}");
         }
         finally
         {
@@ -317,13 +331,7 @@ public sealed class LoadGenerator : IDisposable
 
     private static void RunDynamicLoop(RunState state)
     {
-        double[] l1Scratch = new double[2048];
-        for (int i = 0; i < l1Scratch.Length; i++)
-        {
-            double sign = (i & 1) == 0 ? 1.0 : -1.0;
-            l1Scratch[i] = sign * (0.75 + ((i & 31) * 0.025));
-        }
-
+        double[]? l1Scratch = null;
         int scratchCursor = 0;
         float[]? l3GameBuf = null;
         int[]? gameIndexRing = null;
@@ -339,6 +347,13 @@ public sealed class LoadGenerator : IDisposable
         while (state.Running)
         {
             int activeProfile = state.Profile;
+
+            if (activeProfile == (int)LoadProfile.IntSerial)
+            {
+                dutyAccumulator = 0;
+                sink += RunIntSerialLoop(state);
+                continue;
+            }
 
             if (activeProfile == (int)LoadProfile.Avx2Game && canAvx2)
             {
@@ -424,6 +439,16 @@ public sealed class LoadGenerator : IDisposable
 
             if (runHeavy)
             {
+                if (l1Scratch is null)
+                {
+                    l1Scratch = new double[2048];
+                    for (int i = 0; i < l1Scratch.Length; i++)
+                    {
+                        double sign = (i & 1) == 0 ? 1.0 : -1.0;
+                        l1Scratch[i] = sign * (0.75 + ((i & 31) * 0.025));
+                    }
+                }
+
                 if (preferAvx512)
                 {
                     sink += RunAvx512HeavySlice(l1Scratch, ref scratchCursor, heavyIters);
@@ -457,6 +482,28 @@ public sealed class LoadGenerator : IDisposable
         GC.KeepAlive(l1Scratch);
         GC.KeepAlive(l3GameBuf);
         GC.KeepAlive(gameIndexRing);
+    }
+
+    /// <summary>
+    /// Single serial 64-bit integer dependency chain: zero FP/SIMD units,
+    /// zero large memory allocation, 100% C0 active residency with minimal ALU width.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double RunIntSerialLoop(RunState state)
+    {
+        ulong x = 0x9E3779B97F4A7C15UL;
+        while (state.Running && state.Profile == (int)LoadProfile.IntSerial)
+        {
+            for (int i = 0; i < 4096; i++)
+            {
+                x = (x * 6364136223846793005UL) + 1442695040888963407UL;
+                x ^= x >> 29;
+                x += 0xA0761D6478BD642FUL;
+                x ^= x >> 32;
+            }
+        }
+
+        return (double)(x & 0xFFFFUL);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

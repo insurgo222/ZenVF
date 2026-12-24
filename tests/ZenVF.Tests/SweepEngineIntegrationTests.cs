@@ -255,6 +255,57 @@ public class SweepEngineIntegrationTests
         Assert.DoesNotContain(logs, l => l.Message.Contains("SMU FMax 可能未生效"));
     }
 
+    [Fact]
+    public async Task AllCoreAndSingleCoreSweepsUseScalarIntLoadProfile()
+    {
+        const LoadProfile profile = LoadProfile.IntSerial;
+        string expectedName = LoadGenerator.DescribeProfile(profile);
+        SweepEngine engine = new();
+
+        FakeSmuController allCoreSmu = new(initialCeiling: 5450);
+        FakeSensorService sensors = new(_ => CreateSnapshot(clock: 5000, pmVoltage: 1.18, tctl: 60, busSpeed: 100.0));
+        List<LogEntry> allCoreLogs = new();
+        SweepRunResult allCoreResult = await engine.RunAsync(
+            allCoreSmu, sensors, CreateSingleCoreTopology(), Create9800X3D(),
+            new SweepSettings
+            {
+                StartFMax = 5000,
+                EndFMax = 5000,
+                StepMHz = 100,
+                WarmupSeconds = 0,
+                SampleSeconds = 1,
+                SelectedCcds = new HashSet<int> { 0 }
+            },
+            allCoreLogs.Add, _ => { }, _ => { }, _ => { },
+            CancellationToken.None);
+
+        Assert.Equal(profile, allCoreResult.Settings.LoadProfile);
+        Assert.Equal(expectedName, allCoreResult.LoadProfileName);
+        Assert.Contains(allCoreLogs, l => l.Message.Contains(expectedName));
+        Assert.True(allCoreResult.RestoreSucceeded);
+
+        FakeSmuController singleCoreSmu = new(initialCeiling: 5450);
+        List<LogEntry> singleCoreLogs = new();
+        SweepRunResult singleCoreResult = await engine.RunSingleCoreSweepAsync(
+            singleCoreSmu, sensors, CreateSingleCoreTopology(), Create9800X3D(),
+            new SweepSettings
+            {
+                StartFMax = 5000,
+                EndFMax = 5000,
+                StepMHz = 100,
+                WarmupSeconds = 0,
+                SampleSeconds = 1,
+                SelectedCcds = new HashSet<int> { 0 }
+            },
+            singleCoreLogs.Add, _ => { }, _ => { },
+            CancellationToken.None);
+
+        Assert.Equal(profile, singleCoreResult.Settings.LoadProfile);
+        Assert.Equal(expectedName, singleCoreResult.LoadProfileName);
+        Assert.Contains(singleCoreLogs, l => l.Message.Contains(expectedName));
+        Assert.True(singleCoreResult.RestoreSucceeded);
+    }
+
     private static CpuDescriptor Create9800X3D() => new()
     {
         Name = "AMD Ryzen 7 9800X3D 8-Core Processor",

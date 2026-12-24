@@ -1,3 +1,5 @@
+using ZenVF.Services;
+
 namespace ZenVF.Models;
 
 public sealed class SweepSettings
@@ -12,6 +14,7 @@ public sealed class SweepSettings
     // systems or for a final, more conservative run.
     public int WarmupSeconds { get; set; } = 3;
     public int SampleSeconds { get; set; } = 3;
+    public LoadProfile LoadProfile { get; set; } = LoadProfile.IntSerial;
     public HashSet<int> SelectedCcds { get; set; } = new();
 
     public int StepCount => BuildFrequencies().Count;
@@ -225,6 +228,7 @@ public sealed class SweepRunResult
     public List<double> BusSpeedSamples { get; } = new();
 
     public bool IsEclkDetected => EclkRatio is double ratio && Math.Abs(ratio - 1.0) >= 0.002;
+    public string LoadProfileName => LoadGenerator.DescribeProfile(Settings.LoadProfile);
 
     /// <summary>Empty result for a run on <paramref name="cpu"/> with <paramref name="settings"/>.</summary>
     public static SweepRunResult Create(

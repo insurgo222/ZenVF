@@ -76,8 +76,10 @@ public class SweepSettingsTests
 
         Assert.Equal(3, defaults.WarmupSeconds);
         Assert.Equal(3, defaults.SampleSeconds);
+        Assert.Equal(Services.LoadProfile.IntSerial, defaults.LoadProfile);
         Assert.Equal(3, demo.WarmupSeconds);
         Assert.Equal(3, demo.SampleSeconds);
+        Assert.Equal(Services.LoadProfile.IntSerial, demo.LoadProfile);
     }
 
     private static SweepSettings Settings(int start, int end) => new()

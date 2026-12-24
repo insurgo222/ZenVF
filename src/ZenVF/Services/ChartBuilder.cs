@@ -1310,6 +1310,7 @@ public static class ChartBuilder
         {
             builder.AppendLine($"# Started,{result.Started:yyyy-MM-dd HH:mm:ss}");
             builder.AppendLine($"# Finished,{(result.Finished.HasValue ? result.Finished.Value.ToString("yyyy-MM-dd HH:mm:ss") : "")}");
+            builder.AppendLine($"# LoadProfile,{Escape(result.LoadProfileName)}");
             builder.AppendLine("# ccd,core_id,requested_actual_fmax_mhz,effective_actual_fmax_mhz,requested_ceiling_fmax_mhz,effective_ceiling_fmax_mhz,effective_clock_mhz,voltage_v,temperature_c,package_power_w,samples,timestamp,eclk_actual_fmax_mhz,clock_limited");
             foreach (SweepSeries series in result.Series.OrderBy(s => s.CcdIndex))
             {
@@ -1365,6 +1366,7 @@ public static class ChartBuilder
         {
             builder.AppendLine();
             builder.AppendLine("# single_core_per_core_voltages");
+            builder.AppendLine($"# SingleCoreLoadProfile,{Escape(singleCore.LoadProfileName)}");
             builder.AppendLine("# requested_actual_fmax_mhz,effective_actual_fmax_mhz,requested_ceiling_fmax_mhz,effective_ceiling_fmax_mhz,ccd,core_id,logical_cpu,effective_clock_mhz,voltage_v,temperature_c,package_power_w,tctl_c,samples,eclk_actual_fmax_mhz,voltage_source");
             foreach (FrequencyCoreVoltages frequency in singleCore.CoreVoltages.OrderByDescending(f => f.RequestedFMax))
             {
@@ -1447,6 +1449,7 @@ public static class ChartBuilder
             builder.AppendLine($"| 扫描范围 | {primary.Settings.StartFMax} → {primary.Settings.EndFMax} MHz |");
             builder.AppendLine($"| 步进 | {primary.Settings.StepMHz} MHz |");
             builder.AppendLine($"| 预热 / 采样 | {primary.Settings.WarmupSeconds} s / {primary.Settings.SampleSeconds} s |");
+            builder.AppendLine($"| 负载算法 | {Md(primary.LoadProfileName)} |");
             builder.AppendLine($"| CCD | {FormatCcds(primary.Settings.SelectedCcds)} |");
             builder.AppendLine($"| 型号默认 SMU FMax 上限 | {primary.StockFMaxCeiling?.ToString(CultureInfo.InvariantCulture) ?? "—"} MHz |");
             builder.AppendLine($"| FMax 上限偏移 | {primary.FMaxCeilingOffsetMHz} MHz |");
@@ -1530,6 +1533,8 @@ public static class ChartBuilder
     {
         builder.AppendLine("## 全核测试");
         builder.AppendLine();
+        builder.AppendLine($"> 负载算法：`{Md(run.LoadProfileName)}`");
+        builder.AppendLine();
         builder.AppendLine("### 每档最高电压核心");
         builder.AppendLine();
 
@@ -1566,7 +1571,7 @@ public static class ChartBuilder
     {
         builder.AppendLine("## 每核单独测试");
         builder.AppendLine();
-        builder.AppendLine("> 同一档位内各核心共享封装电压 `CPU VDDCR_VDD`。");
+        builder.AppendLine($"> 负载算法：`{Md(run.LoadProfileName)}`；同一档位内各核心共享封装电压 `CPU VDDCR_VDD`。");
         builder.AppendLine();
         AppendStepNotes(builder, run);
         builder.AppendLine("### 每档汇总");

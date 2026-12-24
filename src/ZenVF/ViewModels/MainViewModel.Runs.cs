@@ -130,6 +130,7 @@ public sealed partial class MainViewModel
             StepMHz = step,
             WarmupSeconds = warmup,
             SampleSeconds = sample,
+            LoadProfile = LoadProfile.IntSerial,
             SelectedCcds = CcdOptions.Where(c => c.IsSelected).Select(c => c.Index).ToHashSet()
         };
     }
@@ -184,7 +185,7 @@ public sealed partial class MainViewModel
         StatusText = "全核测试 · 正在设置频率";
         StageText = "准备全核负载";
         Log(LogLevel.Info,
-            $"开始全核测试：{settings!.StepCount} 个频率档位（{settings.StartFMax}→{settings.EndFMax} MHz，写入上限 {CeilingFromActual(settings.StartFMax)}→{CeilingFromActual(settings.EndFMax)} MHz），CCD {string.Join(", ", settings.SelectedCcds.OrderBy(i => i))}，全核负载。");
+            $"开始全核测试：{settings!.StepCount} 个频率档位（{settings.StartFMax}→{settings.EndFMax} MHz，写入上限 {CeilingFromActual(settings.StartFMax)}→{CeilingFromActual(settings.EndFMax)} MHz），CCD {string.Join(", ", settings.SelectedCcds.OrderBy(i => i))}，负载：{LoadGenerator.DescribeProfile(settings.LoadProfile)}。");
 
         RunOutcome outcome = RunOutcome.Failed;
         string completedStage = string.Empty;
@@ -293,7 +294,7 @@ public sealed partial class MainViewModel
         _runPlannedSeconds = settings.ApproximateSingleCoreDurationSeconds(coreCount);
         ProgressTimeText = $"预计剩余 {FormatClock(TimeSpan.FromSeconds(_runPlannedSeconds))} · 已用 00:00";
         Log(LogLevel.Info,
-            $"开始每核单独测试：{settings.StepCount} 个频率档位（{settings.StartFMax}→{settings.EndFMax} MHz），每档依次测试 {coreCount} 个物理核心，每核 {settings.WarmupSeconds} 秒预热 / {settings.SampleSeconds} 秒采样。");
+            $"开始每核单独测试：{settings.StepCount} 个频率档位（{settings.StartFMax}→{settings.EndFMax} MHz），每档依次测试 {coreCount} 个物理核心，每核 {settings.WarmupSeconds} 秒预热 / {settings.SampleSeconds} 秒采样，负载：{LoadGenerator.DescribeProfile(settings.LoadProfile)}。");
         SingleCoreSweepStarted?.Invoke(this, EventArgs.Empty);
 
         RunOutcome outcome = RunOutcome.Failed;

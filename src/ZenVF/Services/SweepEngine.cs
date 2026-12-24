@@ -93,9 +93,10 @@ public sealed class SweepEngine
 
             LogThermalPlan(log, cpu, prefix);
             string ceilingNote = CeilingNote(cpu);
+            string profileName = LoadGenerator.DescribeProfile(LoadProfile.IntSerial);
             log(new LogEntry { Level = LogLevel.Info, Message = $"{prefix}扫描计划：{frequencies.Count} 个实际最高加速点（{frequencies[0]} → {frequencies[^1]} MHz{ceilingNote}），{settings.WarmupSeconds}s 预热 / {settings.SampleSeconds}s 采样。" });
-            log(new LogEntry { Level = LogLevel.Info, Message = $"{prefix}负载模式：128-bit SSE2（Prime95 SSE 风格，不启用 AVX/AVX2）。" });
-            foreach (string warning in load.Start(topology, settings.SelectedCcds))
+            log(new LogEntry { Level = LogLevel.Info, Message = $"{prefix}负载模式：{FormatSweepLoadDetail(LoadProfile.IntSerial)}" });
+            foreach (string warning in load.Start(topology, settings.SelectedCcds, LoadProfile.IntSerial))
             {
                 log(new LogEntry { Level = LogLevel.Warning, Message = warning });
             }
@@ -103,10 +104,10 @@ public sealed class SweepEngine
             await Task.Delay(350, cancellationToken).ConfigureAwait(false);
             if (load.ActiveThreads <= 0)
             {
-                throw new InvalidOperationException("全核 SSE2 负载线程未能启动，已中止测试。");
+                throw new InvalidOperationException($"全核 {profileName} 负载线程未能启动，已中止测试。");
             }
 
-            log(new LogEntry { Level = LogLevel.Info, Message = $"已启动 {load.ActiveThreads} 个{label} SSE2 负载线程（每个逻辑处理器一个）。" });
+            log(new LogEntry { Level = LogLevel.Info, Message = $"已启动 {load.ActiveThreads} 个{label} {profileName} 负载线程（每个逻辑处理器一个）。" });
             if (load.LastError is string loadError)
             {
                 log(new LogEntry { Level = LogLevel.Warning, Message = $"部分负载线程异常：{loadError}" });
@@ -580,6 +581,7 @@ public sealed class SweepEngine
             LogThermalPlan(log, cpu, string.Empty);
             int estimatedSeconds = settings.ApproximateSingleCoreDurationSeconds(cores.Count);
             string ceilingNote = CeilingNote(cpu);
+            string profileName = LoadGenerator.DescribeProfile(LoadProfile.IntSerial);
             log(new LogEntry
             {
                 Level = LogLevel.Info,
@@ -588,7 +590,7 @@ public sealed class SweepEngine
             log(new LogEntry
             {
                 Level = LogLevel.Info,
-                Message = "负载模式：每次只对一个物理核心施加 128-bit SSE2 负载（该核心的全部 SMT 线程，通常为 2 个），让物理核心完整满载；同一档位内所有核心使用同一个 SMU FMax 上限，档位间按扫描范围逐级改变。"
+                Message = $"负载模式：每次只对一个物理核心施加 {profileName} 负载（该核心的全部 SMT 线程，通常为 2 个），让物理核心完整满载；同一档位内所有核心使用同一个 SMU FMax 上限，档位间按扫描范围逐级改变。"
             });
 
             for (int step = 0; step < frequencies.Count; step++)
@@ -663,7 +665,7 @@ public sealed class SweepEngine
 
                     try
                     {
-                        foreach (string warning in load.StartSingleCore(core))
+                        foreach (string warning in load.StartSingleCore(core, LoadProfile.IntSerial))
                         {
                             log(new LogEntry { Level = LogLevel.Warning, Message = warning });
                         }
@@ -673,7 +675,7 @@ public sealed class SweepEngine
                         if (load.ActiveThreads < expectedThreads)
                         {
                             throw new InvalidOperationException(
-                                $"{coreName} 的单核 SSE2 负载线程未能全部启动（{load.ActiveThreads}/{expectedThreads}）。");
+                                $"{coreName} 的单核 {profileName} 负载线程未能全部启动（{load.ActiveThreads}/{expectedThreads}）。");
                         }
 
                         if (!string.IsNullOrWhiteSpace(load.LastError))
@@ -687,7 +689,7 @@ public sealed class SweepEngine
                         log(new LogEntry
                         {
                             Level = LogLevel.Info,
-                            Message = $"{coreName} 单核 SSE2 负载已启动（{load.ActiveThreads} 个线程，实际运行于 {observedText}）；开始预热。"
+                            Message = $"{coreName} 单核 {profileName} 负载已启动（{load.ActiveThreads} 个线程，实际运行于 {observedText}）；开始预热。"
                         });
 
                         int warmStep = step;
@@ -1765,6 +1767,12 @@ public sealed class SweepEngine
 
     private static string CeilingNote(CpuDescriptor cpu) =>
         cpu.FMaxCeilingOffsetMHz > 0 ? $"，SMU 上限自动加 {cpu.FMaxCeilingOffsetMHz} MHz" : string.Empty;
+
+    private static string FormatSweepLoadDetail(LoadProfile profile) => profile switch
+    {
+        LoadProfile.IntSerial => "标量整数（单链极轻 ALU，零大内存占用、不受 L3 容量影响、不触碰 FP/SIMD 单元）。",
+        _ => LoadGenerator.DescribeProfile(profile)
+    };
 
     /// <summary>
     /// Picks the voltage source that supplied the most snapshots in a step.

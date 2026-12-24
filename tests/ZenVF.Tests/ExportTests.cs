@@ -46,6 +46,27 @@ public class ExportTests : IDisposable
         Assert.Contains("电压来源：CPU VDDCR_VDD", text);
     }
 
+    [Fact]
+    public void CsvAndMarkdownIncludeScalarIntLoadProfile()
+    {
+        SweepRunResult allCore = DemoData.CreateRunResult();
+        SweepRunResult singleCore = DemoData.CreateSingleCoreSweepResult(DemoData.CreateSettings(), DemoData.CreateTopology());
+        string expected = LoadGenerator.DescribeProfile(LoadProfile.IntSerial);
+
+        string csvPath = Path.Combine(_dir, "profiles.csv");
+        ChartBuilder.ExportCsv(allCore, csvPath, singleCore);
+        string[] csvLines = File.ReadAllLines(csvPath);
+        Assert.Contains($"# LoadProfile,{expected}", csvLines);
+        Assert.Contains($"# SingleCoreLoadProfile,{expected}", csvLines);
+
+        string mdPath = Path.Combine(_dir, "profiles.md");
+        ChartBuilder.ExportMarkdown(allCore, mdPath, singleCore);
+        string md = File.ReadAllText(mdPath);
+        Assert.Contains($"| 负载算法 | {expected} |", md);
+        Assert.Contains($"> 负载算法：`{expected}`", md);
+        Assert.Contains($"> 负载算法：`{expected}`；同一档位内各核心共享封装电压 `CPU VDDCR_VDD`。", md);
+    }
+
     private string[] ExportCsv()
     {
         string path = Path.Combine(_dir, "data.csv");
